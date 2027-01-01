@@ -29,11 +29,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -937,17 +940,14 @@ func (e *Executor) opEnsureLoad(ctx *Context, op *EnsureLoadOp) ([]*FileChange, 
 
 // opEnsureLoadForDetected ensures loads for all detected rules.
 func (e *Executor) opEnsureLoadForDetected(ctx *Context, op *EnsureLoadForDetectedOp) ([]*FileChange, error) {
-	// Get scan results from context
-	var scanResult *ScanResult
-	for _, output := range ctx.Outputs {
-		if sr, ok := output.(*ScanResult); ok {
-			scanResult = sr
-			break
-		}
+	ref := op.ScanResultRef
+	if ref == nil {
+		return nil, errors.New("ensure_load_for_detected: no scan given")
 	}
-
-	if scanResult == nil {
-		return nil, nil // No scan results
+	scanResult, ok := ctx.Outputs[ref.StepID].(*ScanResult)
+	if !ok {
+		return nil, fmt.Errorf("ensure_load_for_detected: no results from scan %q in this run; "+
+			"run the whole recipe from the start, not one step (--step) and not a resumed run", ref.StepID)
 	}
 
 	// Group matches by file
@@ -957,8 +957,8 @@ func (e *Executor) opEnsureLoadForDetected(ctx *Context, op *EnsureLoadForDetect
 	}
 
 	var changes []*FileChange
-	for file, matches := range matchesByFile {
-		change, err := e.ensureLoadsForMatches(ctx, file, matches)
+	for _, file := range slices.Sorted(maps.Keys(matchesByFile)) {
+		change, err := e.ensureLoadsForMatches(ctx, file, matchesByFile[file])
 		if err != nil {
 			return changes, err
 		}
@@ -1164,7 +1164,8 @@ func (e *Executor) ensureLoadsForMatches(ctx *Context, file string, matches []Ma
 
 	// Apply AST operations for each needed load
 	anyModified := false
-	for loadPath, rules := range neededLoads {
+	for _, loadPath := range slices.Sorted(maps.Keys(neededLoads)) {
+		rules := neededLoads[loadPath]
 		// Deduplicate rules
 		seen := make(map[string]bool)
 		var unique []string
