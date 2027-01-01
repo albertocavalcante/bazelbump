@@ -1,0 +1,134 @@
+// Copyright 2025 bazelbump authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bazelrc
+
+import "bytes"
+
+// Word is one word of a statement, with its place in the source.
+type Word struct {
+	Value      string // without quotes and escapes, as Bazel reads it
+	Start, End int    // source range, quotes included
+	Line       int    // 1-indexed line the word starts on
+}
+
+// Statement is one line of a .bazelrc file as Bazel reads it: lines ending in a
+// backslash are joined to the next one.
+type Statement struct {
+	Words      []Word // empty for a blank or comment line
+	Start, End int    // source range, without the final line ending
+	FirstLine  int    // 1-indexed
+	LastLine   int
+	Comment    string // from "#" to the end, empty if none
+}
+
+// Scan splits a .bazelrc file into statements the way Bazel does (rc_file.cc
+// and blaze_util::Tokenize), keeping the source positions.
+func Scan(src []byte) []Statement {
+	s := scanner{src: src, line: 1}
+	var statements []Statement
+	for s.pos < len(s.src) {
+		statements = append(statements, s.statement())
+	}
+	return statements
+}
+
+type scanner struct {
+	src  []byte
+	pos  int
+	line int
+}
+
+// skipContinuations moves past any backslash that ends a line.
+func (s *scanner) skipContinuations() {
+	for {
+		rest := s.src[s.pos:]
+		switch {
+		case bytes.HasPrefix(rest, []byte("\\\n")):
+			s.pos += 2
+		case bytes.HasPrefix(rest, []byte("\\\r\n")):
+			s.pos += 3
+		default:
+			return
+		}
+		s.line++
+	}
+}
+
+// peek returns the next byte of the statement, or false at its end.
+func (s *scanner) peek() (byte, bool) {
+	s.skipContinuations()
+	if s.pos >= len(s.src) || s.src[s.pos] == '\n' {
+		return 0, false
+	}
+	return s.src[s.pos], true
+}
+
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func (s *scanner) statement() Statement {
+	st := Statement{Start: s.pos, FirstLine: s.line}
+	for {
+		c, ok := s.peek()
+		if !ok {
+			break
+		}
+		switch {
+		case isSpace(c):
+			s.pos++
+		case c == '#':
+			var comment []byte
+			for ok {
+				comment = append(comment, c)
+				s.pos++
+				c, ok = s.peek()
+			}
+			st.Comment = string(bytes.TrimRight(comment, " \t\r"))
+		default:
+			if w := s.word(); w.Value != "" {
+				st.Words = append(st.Words, w)
+			}
+		}
+	}
+	st.LastLine = s.line
+	st.End = s.pos
+	if st.End > st.Start && s.src[st.End-1] == '\r' {
+		st.End--
+	}
+	if s.pos < len(s.src) {
+		s.pos++ // the newline
+		s.line++
+	}
+	return st
+}
+
+func (s *scanner) word() Word {
+	w := Word{Start: s.pos, Line: s.line}
+	var value []byte
+	var quote byte
+	for {
+		c, ok := s.peek()
+		if !ok || (quote == 0 && (isSpace(c) || c == '#')) {
+			break
+		}
+		s.pos++
+		switch {
+		case c == '\\':
+			if next, ok := s.peek(); ok {
+				value = append(value, next)
+				s.pos++
+			}
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		default:
+			value = append(value, c)
+		}
+		w.End = s.pos
+	}
+	w.Value = string(value)
+	return w
+}

@@ -204,49 +204,9 @@ func (t *CommentFlagTransform) CanApply(issue *analysis.FlagIssue) bool {
 	return issue.IssueType == analysis.FlagDeprecated && issue.FlagName == t.FlagName
 }
 
-// Apply comments out lines containing the flag.
+// Apply comments out the flag, leaving the other flags of its line active.
 func (t *CommentFlagTransform) Apply(content []byte) ([]byte, error) {
-	lines := strings.Split(string(content), "\n")
-	var result []string
-
-	for _, line := range lines {
-		if t.lineContainsFlag(line) {
-			// Add deprecation comment before the line
-			reason := t.Reason
-			if reason == "" {
-				reason = "deprecated"
-			}
-			result = append(result, fmt.Sprintf("# DEPRECATED: %s", reason))
-			result = append(result, "# "+line)
-		} else {
-			result = append(result, line)
-		}
-	}
-
-	return []byte(strings.Join(result, "\n")), nil
-}
-
-// lineContainsFlag checks if a line contains the flag.
-func (t *CommentFlagTransform) lineContainsFlag(line string) bool {
-	trimmed := strings.TrimSpace(line)
-
-	// Skip empty lines and comments
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return false
-	}
-
-	patterns := []string{
-		`--` + regexp.QuoteMeta(t.FlagName) + `\b`,
-		`--no` + regexp.QuoteMeta(t.FlagName) + `\b`,
-	}
-
-	for _, p := range patterns {
-		if matched, _ := regexp.MatchString(p, line); matched {
-			return true
-		}
-	}
-
-	return false
+	return commentFlags(content, []*CommentFlagTransform{t}), nil
 }
 
 // ReplaceFlagTransform replaces one flag with another.
@@ -350,10 +310,17 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 			oldText := lines[lineNum-1]
 			newText := oldText
 			var transformNames []string
+			var comments []*CommentFlagTransform
 
 			for _, issue := range lineIssues {
 				transform := selectTransform(issue)
 				if transform == nil {
+					continue
+				}
+				transformNames = append(transformNames, transform.Name())
+
+				if comment, ok := transform.(*CommentFlagTransform); ok {
+					comments = append(comments, comment)
 					continue
 				}
 
@@ -362,19 +329,12 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 				if err != nil {
 					return nil, fmt.Errorf("apply %s to %s:%d: %w", transform.Name(), filePath, lineNum, err)
 				}
+				newText, _, _ = strings.Cut(string(result), "\n")
+			}
 
-				// For single-line transforms, extract just the relevant line
-				resultLines := strings.Split(string(result), "\n")
-				if len(resultLines) > 0 {
-					// Handle comment transform which adds lines
-					if _, ok := transform.(*CommentFlagTransform); ok {
-						newText = string(result)
-					} else {
-						newText = resultLines[0]
-					}
-				}
-
-				transformNames = append(transformNames, transform.Name())
+			// Comments go last: they add lines that other transforms must not see.
+			if len(comments) > 0 {
+				newText = string(commentFlags([]byte(newText), comments))
 			}
 
 			// Only create patch if there's a change
