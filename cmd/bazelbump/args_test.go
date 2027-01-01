@@ -61,7 +61,10 @@ func TestRecipeRunHonorsFlagsAfterName(t *testing.T) {
 		}
 	}
 
-	if err := runRecipeRun([]string{"autoload-migration", "--path", dir, "--dry-run"}); err != nil {
+	// The project is the working directory, so a dropped --dry-run would
+	// change the files checked below.
+	t.Chdir(dir)
+	if err := runRecipeRun([]string{"autoload-migration", "--dry-run"}); err != nil {
 		t.Fatal(err)
 	}
 

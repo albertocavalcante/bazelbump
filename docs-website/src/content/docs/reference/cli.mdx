@@ -46,8 +46,8 @@ Options:
 | Option | Description |
 |--------|-------------|
 | `--dry-run` | Preview changes without applying |
-| `--dir PATH` | Run in specified directory |
-| `-v, --verbose` | Show detailed step output |
+| `--path PATH` | Run in specified directory |
+| `--verbose` | Show detailed step output |
 
 Examples:
 
@@ -62,7 +62,7 @@ bazelbump recipe run ./my-recipe.star
 bazelbump recipe run upgrade-rules-go --dry-run
 
 # Run in another directory
-bazelbump recipe run format --dir /path/to/project
+bazelbump recipe run format --path /path/to/project
 ```
 
 ### recipe validate
