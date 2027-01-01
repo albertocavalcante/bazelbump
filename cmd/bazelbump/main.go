@@ -233,7 +233,7 @@ func runAnalyze(args []string) error {
 	projectPath := fs.String("path", ".", "Path to project directory")
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
@@ -445,7 +445,7 @@ func runApply(args []string) error {
 	projectPath := fs.String("path", ".", "Path to project directory")
 	dryRun := fs.Bool("dry-run", false, "Show what would change without applying")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
@@ -589,7 +589,7 @@ func runDiff(args []string) error {
 	toVersion := fs.String("to", "", "Target Bazel version (required)")
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
@@ -783,7 +783,7 @@ func runFlags(args []string) error {
 	experimental := fs.Bool("experimental", false, "Show only experimental_* flags")
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
@@ -1012,7 +1012,7 @@ Recipes are discovered from project directories and user config.
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 	projectPath := fs.String("path", ".", "Path to project directory")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
@@ -1215,16 +1215,17 @@ func runRecipeShow(args []string) error {
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 	projectPath := fs.String("path", ".", "Path to project directory")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, 1)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		fs.Usage()
 		return fmt.Errorf("recipe name required")
 	}
 
-	name := fs.Arg(0)
+	name := positional[0]
 
 	// First try to find as a discovered/starlark recipe
 	discovered, err := recipestar.ResolveRecipe(name, *projectPath)
@@ -1586,16 +1587,17 @@ recipe's steps. Always run with --dry-run first to preview changes.
 	allow := fs.String("allow", "", "Allow specific capabilities (comma-separated)")
 	deny := fs.String("deny", "", "Deny specific capabilities (comma-separated)")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, 1)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		fs.Usage()
 		return fmt.Errorf("recipe name required")
 	}
 
-	name := fs.Arg(0)
+	name := positional[0]
 
 	// Build state options for Starlark recipes
 	stateRunOpts := &starlarkStateOptions{
@@ -1693,20 +1695,20 @@ without making any changes to your project.
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 	projectPath := fs.String("path", ".", "Path to project directory")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, 1)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		fs.Usage()
 		return fmt.Errorf("recipe file required")
 	}
 
-	recipeArg := fs.Arg(0)
+	recipeArg := positional[0]
 
 	// Resolve the recipe path
 	var absPath string
-	var err error
 
 	// Check if it's an explicit path or a recipe name
 	if strings.HasSuffix(recipeArg, ".star") || strings.Contains(recipeArg, "/") || strings.Contains(recipeArg, string(os.PathSeparator)) {

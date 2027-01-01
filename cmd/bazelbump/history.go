@@ -54,7 +54,7 @@ status, timing, and changes made.
 	projectPath := fs.String("path", ".", "Path to project directory")
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 

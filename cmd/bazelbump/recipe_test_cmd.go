@@ -98,7 +98,8 @@ Tests can verify recipe logic, operations, and behavior.
 	filter := fs.String("filter", "", "Run tests matching pattern")
 	timeoutStr := fs.String("timeout", "5m", "Test timeout")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, -1)
+	if err != nil {
 		return err
 	}
 
@@ -126,9 +127,9 @@ Tests can verify recipe logic, operations, and behavior.
 
 	// Discover or resolve test files
 	var testFiles []string
-	if fs.NArg() > 0 {
+	if len(positional) > 0 {
 		// Explicit paths/recipes provided
-		testFiles, err = resolveTestFiles(fs.Args(), opts.projectPath)
+		testFiles, err = resolveTestFiles(positional, opts.projectPath)
 		if err != nil {
 			return err
 		}

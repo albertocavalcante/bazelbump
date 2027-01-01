@@ -97,7 +97,7 @@ func runCheckpointList(args []string) error {
 	projectPath := fs.String("path", ".", "Path to project directory")
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
@@ -285,16 +285,17 @@ func runCheckpointRestore(args []string) error {
 	projectPath := fs.String("path", ".", "Path to project directory")
 	force := fs.Bool("force", false, "Skip confirmation prompt")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, 1)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		fs.Usage()
 		return fmt.Errorf("checkpoint ID required")
 	}
 
-	checkpointID := fs.Arg(0)
+	checkpointID := positional[0]
 
 	// Check if state management is available
 	if !state.Available() {

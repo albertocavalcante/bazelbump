@@ -60,7 +60,7 @@ For non-git directories, restores from snapshot backup.
 	dryRun := fs.Bool("dry-run", false, "Show what would be undone without making changes")
 	force := fs.Bool("force", false, "Force undo even if warnings would normally prevent it")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
