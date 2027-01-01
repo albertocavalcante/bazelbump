@@ -8,7 +8,6 @@
 //     git checkout to undo changes.
 //   - File strategy: Uses copy-on-write snapshots. Recipe runs always use it,
 //     in git repositories too.
-//     to enable undo functionality.
 //
 // The tracker writes state to .bazelbump/last-run.json and snapshots to
 // .bazelbump/snapshots/{timestamp}/.

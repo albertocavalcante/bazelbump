@@ -49,12 +49,14 @@ func finishTracking(tracker track.Tracker, success bool) {
 	}
 }
 
-// warnResumedUndo says that undo will not cover what was changed before a resume.
-func warnResumedUndo(projectPath string) {
+// resumedUndoNote says how to undo what an interrupted run changed before it was
+// resumed, or returns "" if the last run is not such a run of this recipe.
+func resumedUndoNote(projectPath, recipeName string) string {
 	info, err := track.ReadLastRun(projectPath)
-	if err != nil || info.SnapshotID == "" {
-		return
+	// Only an interrupted run lacks the hashes of what it left.
+	if err != nil || info.SnapshotID == "" || info.Recipe != recipeName || info.AfterHashes != nil {
+		return ""
 	}
-	fmt.Fprintf(os.Stderr, "Note: undo restores only what the resumed run changes. "+
-		"To undo the earlier part afterwards, run: bazelbump undo --snapshot %s\n", info.SnapshotID)
+	return "Note: undo restores only what the resumed run changes. To undo the interrupted part " +
+		"afterwards, check your own edits, then run: bazelbump undo --force --snapshot " + info.SnapshotID + "\n"
 }

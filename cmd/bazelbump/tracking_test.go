@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/albertocavalcante/bazelbump/pkg/track"
@@ -194,6 +195,30 @@ func TestUndoRefusesToGuess(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+func TestResumedUndoNote(t *testing.T) {
+	dir := t.TempDir()
+	tracker, err := startTracking(dir, "w", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.TrackFile(filepath.Join(dir, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Interrupted: nothing was recorded after the change.
+	if got := resumedUndoNote(dir, "w"); !strings.Contains(got, "--force --snapshot ") {
+		t.Errorf("interrupted run: note = %q", got)
+	}
+	if got := resumedUndoNote(dir, "other"); got != "" {
+		t.Errorf("another recipe: note = %q", got)
+	}
+	write(t, dir, "a.txt", "x")
+	finishTracking(tracker, true)
+	if got := resumedUndoNote(dir, "w"); got != "" {
+		t.Errorf("finished run: note = %q", got)
+	}
 }
 
 func TestUndoOneFileUnderTwoNames(t *testing.T) {

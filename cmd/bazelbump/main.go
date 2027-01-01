@@ -2248,7 +2248,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 
 	// A resumed run is recorded on its own, so say how to undo the first part.
 	if stateOpts != nil && (stateOpts.resume || stateOpts.resumeRun != "") && !dryRun {
-		warnResumedUndo(projectPath)
+		fmt.Fprint(os.Stderr, resumedUndoNote(projectPath, recipe.Name))
 	}
 
 	// Record what the run changes so that it can be undone

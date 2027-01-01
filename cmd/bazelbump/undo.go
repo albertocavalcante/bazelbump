@@ -121,8 +121,12 @@ Restores the files from the snapshot taken during the run.
 			return changedErr
 		}
 		if len(changed) > 0 {
-			fmt.Printf("%s Changed since the run: %s\n",
-				color(colorYellow, "[WARN]"), strings.Join(changed, ", "))
+			reason := "Changed since the run"
+			if info.AfterHashes == nil {
+				reason = "The run was interrupted, so later edits cannot be ruled out"
+			}
+			fmt.Printf("%s %s: %s\n",
+				color(colorYellow, "[WARN]"), reason, strings.Join(changed, ", "))
 			if !*dryRun {
 				return fmt.Errorf("undo aborted to keep those edits; use --force to discard them")
 			}

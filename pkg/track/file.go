@@ -342,7 +342,7 @@ func (t *fileTracker) Undo(snapshotID string) error {
 			}
 			continue
 		}
-		if err := restoreFile(backupPath(snapshotDir, relPath), targetPath); err != nil {
+		if err := copyFile(backupPath(snapshotDir, relPath), targetPath); err != nil {
 			return fmt.Errorf("failed to restore %s: %w", relPath, err)
 		}
 	}
@@ -431,20 +431,8 @@ func (t *fileTracker) cleanupOldSnapshots() error {
 	return nil
 }
 
-// restoreFile copies src over dst and gives dst the permissions of src.
-func restoreFile(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	if err := copyFile(src, dst); err != nil {
-		return err
-	}
-	return os.Chmod(dst, info.Mode().Perm())
-}
-
-// copyFile copies a file from src to dst.
-func copyFile(src, dst string) error {
+// copyFile copies src to dst and gives dst the permissions of src.
+func copyFile(src, dst string) (err error) {
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return err
@@ -466,15 +454,27 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer dstFile.Close()
+	// A failed close can mean the content never reached the disk.
+	defer func() {
+		if closeErr := dstFile.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 
-	// The umask may have narrowed the mode of a new file.
-	if chmodErr := dstFile.Chmod(srcInfo.Mode().Perm()); chmodErr != nil {
-		return chmodErr
+	if _, copyErr := io.Copy(dstFile, srcFile); copyErr != nil {
+		return copyErr
 	}
 
-	_, err = io.Copy(dstFile, srcFile)
-	return err
+	// The umask may have narrowed the mode. Only change it if it differs, and
+	// after copying: a user who does not own the file may not be allowed to.
+	dstInfo, err := dstFile.Stat()
+	if err != nil {
+		return err
+	}
+	if dstInfo.Mode().Perm() == srcInfo.Mode().Perm() {
+		return nil
+	}
+	return dstFile.Chmod(srcInfo.Mode().Perm())
 }
 
 // FormatSnapshotID formats a timestamp as a snapshot ID.
