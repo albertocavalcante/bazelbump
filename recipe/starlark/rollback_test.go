@@ -47,60 +47,71 @@ func TestRollbackRestoresEveryFile(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for name, content := range tt.files {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			edit := &EditStep{Operations: tt.ops}
-			edit.ID, edit.Name = "edit", "Edit"
-			verify := &VerifyStep{Command: "false"}
-			verify.ID, verify.Name = "verify", "Verify"
-			verify.DependsOn = []string{"edit"}
-			recipe := &Recipe{
-				Name:      "rollback",
-				Version:   "1.0.0",
-				OnFailure: "rollback",
-				Steps:     []Step{edit, verify},
-			}
-
-			result, err := NewExecutor(dir, Options{}).Execute(recipe, Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Success {
-				t.Fatal("expected the recipe to fail")
-			}
-			if result.StepsRun == 0 {
-				t.Fatalf("no step ran: %v", result.Error)
-			}
-
-			entries, err := os.ReadDir(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(entries) != len(tt.files) {
-				t.Errorf("got %d files, want %d: %v", len(entries), len(tt.files), entries)
-			}
-			for name, want := range tt.files {
-				path := filepath.Join(dir, name)
-				got, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if string(got) != want {
-					t.Errorf("%s = %q, want %q", name, got, want)
-				}
-				info, err := os.Stat(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if info.Mode().Perm() != 0o700 {
-					t.Errorf("%s mode = %v, want 0700", name, info.Mode().Perm())
-				}
-			}
+			runRollback(t, tt.files, tt.ops, func(dir string, recipe *Recipe) (*Result, error) {
+				return NewExecutor(dir, Options{}).Execute(recipe, Options{})
+			})
 		})
+		t.Run(tt.name+" with state", func(t *testing.T) {
+			runRollback(t, tt.files, tt.ops, func(dir string, recipe *Recipe) (*Result, error) {
+				return NewExecutorWithOptions(dir, Options{}).ExecuteWithState(recipe, Options{})
+			})
+		})
+	}
+}
+
+func runRollback(t *testing.T, files map[string]string, ops []Operation, execute func(string, *Recipe) (*Result, error)) {
+	dir := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	edit := &EditStep{Operations: ops}
+	edit.ID, edit.Name = "edit", "Edit"
+	verify := &VerifyStep{Command: "false"}
+	verify.ID, verify.Name = "verify", "Verify"
+	verify.DependsOn = []string{"edit"}
+	recipe := &Recipe{
+		Name:      "rollback",
+		Version:   "1.0.0",
+		OnFailure: "rollback",
+		Steps:     []Step{edit, verify},
+	}
+
+	result, err := execute(dir, recipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Success {
+		t.Fatal("expected the recipe to fail")
+	}
+	if result.StepsRun == 0 {
+		t.Fatalf("no step ran: %v", result.Error)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(files) {
+		t.Errorf("got %d files, want %d: %v", len(entries), len(files), entries)
+	}
+	for name, want := range files {
+		path := filepath.Join(dir, name)
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o700 {
+			t.Errorf("%s mode = %v, want 0700", name, info.Mode().Perm())
+		}
 	}
 }

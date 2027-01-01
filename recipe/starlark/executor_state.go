@@ -339,6 +339,7 @@ func (e *ExecutorWithState) executeWithState(recipe *Recipe, opts Options, execC
 		// Collect changes
 		result.Changes = append(result.Changes, stepResult.Changes...)
 		execCtx.changes = append(execCtx.changes, stepResult.Changes...)
+		ctx.Changes = execCtx.changes // rollback reads them from ctx
 
 		// Report step completion
 		if e.stateOpts.progressReporter != nil {
