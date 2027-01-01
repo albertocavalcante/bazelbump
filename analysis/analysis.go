@@ -225,7 +225,13 @@ func (a *Analyzer) findBazelrcFiles() ([]string, error) {
 // loadBazelrcFiles parses the given files and every file they import, each one
 // once. It returns a warning for each import Bazel needs and cannot be read.
 func (a *Analyzer) loadBazelrcFiles(paths []string) (files []*bazelrc.File, warnings []string, err error) {
-	var seen []os.FileInfo
+	// A file shared by two workspaces is listed once, but its imports are
+	// followed from each.
+	type visit struct {
+		info      os.FileInfo
+		workspace string
+	}
+	var seen []visit
 
 	// load fails only if path itself cannot be read.
 	var load func(path, workspace string) error
@@ -237,15 +243,23 @@ func (a *Analyzer) loadBazelrcFiles(paths []string) (files []*bazelrc.File, warn
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("%s is not a regular file", path)
 		}
-		if slices.ContainsFunc(seen, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
-			return nil
+		listed := false
+		for _, v := range seen {
+			if os.SameFile(info, v.info) {
+				if v.workspace == workspace {
+					return nil
+				}
+				listed = true
+			}
 		}
 		file, err := bazelrc.ParseFile(path)
 		if err != nil {
 			return err
 		}
-		seen = append(seen, info)
-		files = append(files, file)
+		seen = append(seen, visit{info, workspace})
+		if !listed {
+			files = append(files, file)
+		}
 
 		for _, imp := range file.Imports {
 			if imp.Version != nil && !versionMatches(a.toVersion, imp.Version) {
@@ -259,8 +273,10 @@ func (a *Analyzer) loadBazelrcFiles(paths []string) (files []*bazelrc.File, warn
 	}
 
 	for _, path := range paths {
-		// A dangling link named like a bazelrc is nothing Bazel reads.
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		// A link named like a bazelrc that leads nowhere, or to a device such as
+		// /dev/null, holds no flags.
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
 			continue
 		}
 		if err := load(path, a.workspaceOf(path)); err != nil {

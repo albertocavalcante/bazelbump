@@ -105,6 +105,45 @@ func TestAnalyzeImportsAsBazelResolvesThem(t *testing.T) {
 	}
 }
 
+// A file imported from two workspaces resolves %workspace% in each, and a link
+// to a device is skipped.
+func TestAnalyzeSharedImport(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"MODULE.bazel":     "",
+		".bazelrc":         "import %workspace%/tools/shared\n",
+		"tools/shared":     "build --old_flag\nimport %workspace%/own\n",
+		"e2e/MODULE.bazel": "",
+		"e2e/.bazelrc":     "import %workspace%/../tools/shared\n",
+		"e2e/own":          "",
+		"own":              "build --old_flag\n",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(os.DevNull, filepath.Join(dir, "user.bazelrc")); err != nil {
+		t.Log("no symlinks:", err)
+	}
+
+	result, err := New(WithProjectPath(dir), WithFromVersion("8.0.0"), WithToVersion("9.0.0"), WithFlagDB(testFlagDB(t))).Analyze()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, issue := range result.FlagIssues {
+		got = append(got, filepath.Base(issue.File))
+	}
+	slices.Sort(got)
+	if want := []string{"own", "shared"}; !slices.Equal(got, want) {
+		t.Errorf("issues in %v, warnings %q, want issues in %v", got, result.Warnings, want)
+	}
+}
+
 func TestVersionMatches(t *testing.T) {
 	for condition, want := range map[string]bool{
 		"<9.0.0": true, "<8.1.4": false, "<=8.1.4": true, ">8.1.4": false, ">=8.0.0": true,

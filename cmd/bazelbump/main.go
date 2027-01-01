@@ -353,7 +353,6 @@ func outputAnalysisText(result *analysis.AnalysisResult) {
 	fmt.Printf("    Project: %s\n", result.ProjectPath)
 	fmt.Printf("    Files scanned: %d\n\n", result.FilesScanned)
 	printAnalysisWarnings(result)
-	printAnalysisWarnings(result)
 
 	if !result.HasIssues() {
 		fmt.Printf("%s No issues found!\n", color(colorGreen, "[OK]"))
