@@ -4,8 +4,9 @@
 package ast
 
 import (
-	"strings"
 	"testing"
+
+	"go.starlark.net/syntax"
 )
 
 const ccModule = "@rules_cc//cc:defs.bzl"
@@ -21,7 +22,6 @@ const untouched = `cc_library(
     linkstatic = not False,
     t = (1,),
     v = x if y else z[1:2],
-    s = {1, 2},
     f = lambda a: a,
 )
 
@@ -92,6 +92,71 @@ func TestFormatChangesOnlyLoads(t *testing.T) {
 			change: remove("a"),
 			want:   "# header\n\n" + untouched,
 		},
+		{
+			name:   "comma on the next line, removed",
+			in:     "load(\"m\",\n    \"a\"\n    , \"b\")\n",
+			change: remove("a"),
+			want:   "load(\"m\",\n    \"b\")\n",
+		},
+		{
+			name:   "comma on the next line, added",
+			in:     "load(\"" + ccModule + "\",\n  \"a\"\n  ,)\n",
+			change: ensure("z"),
+			want:   "load(\"" + ccModule + "\",\n  \"a\"\n  , \"z\",)\n",
+		},
+		{
+			name:   "last symbol removed keeps the neighbour comment",
+			in:     "load(\"m\",\n    \"a\",  # why a\n    \"b\")\n",
+			change: remove("b"),
+			want:   "load(\"m\",\n    \"a\"  # why a\n    )\n",
+		},
+		{
+			name:   "leading commas",
+			in:     "load(\"m\"\n    , \"a\"  # A\n    , \"b\"  # B\n    , \"c\"\n)\n",
+			change: remove("b"),
+			want:   "load(\"m\"\n    , \"a\"  # A\n    , \"c\"\n)\n",
+		},
+		{
+			name:   "two symbols removed",
+			in:     "load(\"m\", \"c\",\n    \"a\",\n    \"b\")\n",
+			change: remove("a", "b"),
+			want:   "load(\"m\", \"c\"\n    )\n",
+		},
+		{
+			name: "last symbol removed, then one added",
+			in:   "load(\"" + ccModule + "\",\n    \"a\",\n    \"b\"\n)\n",
+			change: func(f *File) (bool, error) {
+				if _, err := remove("b")(f); err != nil {
+					return false, err
+				}
+				return ensure("z")(f)
+			},
+			want: "load(\"" + ccModule + "\",\n    \"a\",\n    \"z\",\n)\n",
+		},
+		{
+			name:   "raw string symbol removed",
+			in:     "load(\"m\", r\"a\", \"b\")\n",
+			change: remove("a"),
+			want:   "load(\"m\", \"b\")\n",
+		},
+		{
+			name:   "symbol added after a raw string",
+			in:     "load(\"" + ccModule + "\", r\"a\")\n",
+			change: ensure("z"),
+			want:   "load(\"" + ccModule + "\", r\"a\", \"z\")\n",
+		},
+		{
+			name:   "load followed by a semicolon removed",
+			in:     "load(\"m\", \"a\"); x = 1\n",
+			change: remove("a"),
+			want:   "x = 1\n",
+		},
+		{
+			name:   "statement sharing a line with the docstring",
+			in:     "\"\"\"Doc\nmore\n\"\"\"; cc_library()\n",
+			change: ensure("cc_library"),
+			want:   "\"\"\"Doc\nmore\n\"\"\"; load(\"" + ccModule + "\", \"cc_library\")\n\ncc_library()\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -109,7 +174,7 @@ func TestFormatChangesOnlyLoads(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("got:\n%q\nwant:\n%q", got, tt.want)
 			}
-			if _, err := ParseFileContent("BUILD", []byte(strings.ReplaceAll(got, "\r", ""))); err != nil {
+			if _, err := syntax.Parse("BUILD", got, 0); err != nil {
 				t.Errorf("result does not parse: %v", err)
 			}
 		})

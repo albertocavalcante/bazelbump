@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/albertocavalcante/starlark-syntax-go/bzl"
@@ -145,7 +146,10 @@ func (f *File) insertLoads(loads []*bzl.LoadStmt, next bzl.Expr) textEdit {
 	if _, ok := next.(*bzl.LoadStmt); !ok {
 		text.WriteString(eol)
 	}
-	pos = f.lineStart(pos)
+	// Move to the start of the line, unless other code shares it.
+	if f.blank(f.lineStart(pos), pos) {
+		pos = f.lineStart(pos)
+	}
 	return textEdit{pos, pos, text.String()}
 }
 
@@ -156,108 +160,229 @@ func (f *File) removeStmt(load *bzl.LoadStmt) textEdit {
 	if f.blank(f.lineStart(from), from) {
 		from = f.lineStart(from)
 	}
-	rest := bytes.TrimSpace(f.src[to:f.lineEnd(to)])
+	rest := bytes.TrimLeft(f.src[to:f.lineEnd(to)], " \t")
+	if len(rest) > 0 && rest[0] == ';' {
+		rest = bytes.TrimLeft(rest[1:], " \t")
+		to = f.lineEnd(to) - len(rest)
+	}
+	rest = bytes.TrimSpace(rest)
 	if len(rest) == 0 || rest[0] == '#' {
 		to = min(f.lineEnd(to)+1, len(f.src))
 	}
 	return textEdit{from, to, ""}
 }
 
-// argSpan returns the source range of one load argument, quotes included.
-func (f *File) argSpan(arg loadArg) (start, end int) {
-	isQuote := func(c byte) bool { return c == '"' || c == '\'' }
-	start = arg.from.NamePos.Byte
-	end = start + len(arg.from.Name)
-	for end < len(f.src) && isQuote(f.src[end]) {
-		end++
+// srcArg is the source range of one argument of a load statement, and the
+// position of the comma after it, or -1.
+type srcArg struct{ start, end, comma int }
+
+// scanArgs finds the arguments written between pos and end, the text of a
+// load statement. The first one is the module.
+func (f *File) scanArgs(pos, end int) []srcArg {
+	var args []srcArg
+	open, current := false, srcArg{-1, -1, -1}
+	for pos < end {
+		next := pos + 1
+		switch c := f.src[pos]; c {
+		case ' ', '\t', '\r', '\n', '\\':
+		case '#':
+			next = f.lineEnd(pos)
+		case '(':
+			open = true
+		case ',', ')':
+			if current.start >= 0 {
+				if c == ',' {
+					current.comma = pos
+				}
+				args = append(args, current)
+				current = srcArg{-1, -1, -1}
+			}
+		default:
+			if c == '"' || c == '\'' {
+				next = f.stringEnd(pos, end)
+			}
+			if open {
+				if current.start < 0 {
+					current.start = pos
+				}
+				current.end = next
+			}
+		}
+		pos = next
 	}
-	if arg.to.NamePos.Byte != arg.from.NamePos.Byte {
-		return arg.to.NamePos.Byte, end // a renamed symbol
+	return args
+}
+
+// stringEnd returns the position after the string literal whose quote is at pos.
+func (f *File) stringEnd(pos, end int) int {
+	quote := f.src[pos : pos+1]
+	if triple := bytes.Repeat(quote, 3); bytes.HasPrefix(f.src[pos:end], triple) {
+		quote = triple
 	}
-	for start > 0 && isQuote(f.src[start-1]) {
-		start--
+	for i := pos + len(quote); i < end; i++ {
+		if f.src[i] == '\\' {
+			i++
+		} else if bytes.HasPrefix(f.src[i:end], quote) {
+			return i + len(quote)
+		}
 	}
-	return start, end
+	return end
 }
 
 // argEdits returns the edits for symbols removed from or added to load.
 func (f *File) argEdits(load *bzl.LoadStmt) []textEdit {
-	var edits []textEdit
-
+	before := f.loadArgs[load]
 	kept := make(map[*bzl.Ident]bool, len(load.From))
 	for _, from := range load.From {
 		kept[from] = true
 	}
-
-	before := f.loadArgs[load]
-	previousEnd := load.Module.End.Byte
 	original := make(map[*bzl.Ident]bool, len(before))
-	for _, arg := range before {
+	var removed []int // indexes into the scanned arguments
+	last := 0         // the last argument that stays
+	for i, arg := range before {
 		original[arg.from] = true
-		start, end := f.argSpan(arg)
-		if !kept[arg.from] {
-			after := end
-			if rest := bytes.TrimLeft(f.src[end:], " \t"); len(rest) > 0 && rest[0] == ',' {
-				after = len(f.src) - len(rest) + 1
-			}
-			tail := bytes.TrimSpace(f.src[after:f.lineEnd(after)])
-			if f.blank(f.lineStart(start), start) && (len(tail) == 0 || tail[0] == '#') {
-				// The symbol has its own line.
-				edits = append(edits, textEdit{f.lineStart(start), min(f.lineEnd(after)+1, len(f.src)), ""})
-			} else {
-				edits = append(edits, textEdit{previousEnd, end, ""})
-			}
+		if kept[arg.from] {
+			last = i + 1
+		} else {
+			removed = append(removed, i+1)
 		}
-		previousEnd = end
 	}
-
 	var added []string
 	for i, from := range load.From {
 		if original[from] {
 			continue
 		}
-		symbol := `"` + from.Name + `"`
+		symbol := strconv.Quote(from.Name)
 		if to := load.To[i].Name; to != from.Name {
 			symbol = to + " = " + symbol
 		}
 		added = append(added, symbol)
 	}
-	if len(added) == 0 {
-		return edits
+	if len(removed) == 0 && len(added) == 0 {
+		return nil
 	}
 
-	// Add after the last symbol, following the layout of the statement.
-	lastStart, lastEnd := load.Module.Start.Byte, load.Module.End.Byte
-	if len(before) > 0 {
-		lastStart, lastEnd = f.argSpan(before[len(before)-1])
-	}
-	rest := bytes.TrimLeft(f.src[lastEnd:], " \t")
-	comma := len(rest) > 0 && rest[0] == ','
-	afterComma := lastEnd
-	if comma {
-		afterComma = len(f.src) - len(rest) + 1
-	}
-	tail := bytes.TrimSpace(f.src[afterComma:f.lineEnd(afterComma)])
-
-	if len(tail) == 0 || tail[0] == '#' {
-		// One symbol per line: append lines, leaving comments where they are.
-		indent := string(f.src[f.lineStart(lastStart):lastStart])
-		if strings.TrimSpace(indent) != "" {
-			indent = "    "
-		}
-		var lines strings.Builder
-		for _, symbol := range added {
-			lines.WriteString(indent + symbol + "," + f.eol())
-		}
-		if !comma {
-			edits = append(edits, textEdit{lastEnd, lastEnd, ","})
-		}
-		next := min(f.lineEnd(afterComma)+1, len(f.src))
-		return append(edits, textEdit{next, next, lines.String()})
+	start, end := load.Span()
+	args := f.scanArgs(start.Byte, end.Byte)
+	if len(args) != len(before)+1 {
+		var buf strings.Builder
+		formatLoad(&buf, load, "")
+		return []textEdit{{start.Byte, end.Byte, buf.String()}}
 	}
 
-	if comma {
-		return append(edits, textEdit{afterComma, afterComma, " " + strings.Join(added, ", ") + ","})
+	deleted := make([]bool, len(f.src))
+	edits := f.removeArgs(args, removed, deleted)
+	if len(added) > 0 {
+		edits = append(edits, f.addArgs(args[last], added, deleted)...)
 	}
-	return append(edits, textEdit{lastEnd, lastEnd, ", " + strings.Join(added, ", ")})
+	return edits
+}
+
+// removeArgs deletes the arguments at the indexes in removed, each with one
+// comma, and marks what it deletes. Comments on other lines are kept.
+func (f *File) removeArgs(args []srcArg, removed []int, deleted []bool) []textEdit {
+	mark := func(from, to int) {
+		for i := from; i < to; i++ {
+			deleted[i] = true
+		}
+	}
+	space := func(i int) bool { return i < len(f.src) && (f.src[i] == ' ' || f.src[i] == '\t') }
+	// gone reports whether nothing but spaces is left between from and to.
+	gone := func(from, to int) bool {
+		for i := from; i < to; i++ {
+			if !deleted[i] && !f.blank(i, i+1) {
+				return false
+			}
+		}
+		return true
+	}
+
+	for _, i := range removed {
+		arg := args[i]
+		mark(arg.start, arg.end)
+
+		// previous is the nearest comma before the argument that is left.
+		previous := -1
+		for j := i - 1; j >= 0 && previous < 0; j-- {
+			if c := args[j].comma; c >= 0 && !deleted[c] {
+				previous = c
+			}
+		}
+		leading := previous >= f.lineStart(arg.start) && gone(f.lineStart(arg.start), previous)
+		comma := arg.comma
+		if leading || comma < 0 {
+			comma = previous
+		}
+		if comma < 0 {
+			continue
+		}
+		mark(comma, comma+1)
+		if comma > arg.start {
+			for j := comma + 1; space(j); j++ {
+				deleted[j] = true
+			}
+		} else if comma >= f.lineStart(arg.start) {
+			for j := arg.start - 1; j > comma && space(j); j-- {
+				deleted[j] = true
+			}
+		}
+	}
+
+	// A line with nothing left but a comment goes away with its argument.
+	for _, i := range removed {
+		from, to := f.lineStart(args[i].start), f.lineEnd(args[i].end)
+		code := to
+		if c := bytes.IndexByte(f.src[args[i].end:to], '#'); c >= 0 {
+			code = args[i].end + c
+		}
+		if gone(from, code) {
+			mark(from, min(to+1, len(f.src)))
+		}
+	}
+
+	var edits []textEdit
+	for i := 0; i < len(deleted); i++ {
+		if !deleted[i] {
+			continue
+		}
+		from := i
+		for i < len(deleted) && deleted[i] {
+			i++
+		}
+		edits = append(edits, textEdit{from, i, ""})
+	}
+	return edits
+}
+
+// addArgs adds symbols after the argument last, following the layout there.
+func (f *File) addArgs(last srcArg, added []string, deleted []bool) []textEdit {
+	comma := last.comma >= 0 && !deleted[last.comma]
+	after := last.end
+	if last.comma >= 0 {
+		after = last.comma + 1
+	}
+	tail := bytes.TrimSpace(f.src[after:f.lineEnd(after)])
+
+	if len(tail) > 0 && tail[0] != '#' {
+		if comma {
+			return []textEdit{{after, after, " " + strings.Join(added, ", ") + ","}}
+		}
+		return []textEdit{{last.end, last.end, ", " + strings.Join(added, ", ")}}
+	}
+
+	// One symbol per line: append lines, leaving comments where they are.
+	indent := string(f.src[f.lineStart(last.start):last.start])
+	if strings.TrimSpace(indent) != "" {
+		indent = "    "
+	}
+	var lines strings.Builder
+	for _, symbol := range added {
+		lines.WriteString(indent + symbol + "," + f.eol())
+	}
+	next := min(f.lineEnd(after)+1, len(f.src))
+	edits := []textEdit{{next, next, lines.String()}}
+	if !comma {
+		edits = append(edits, textEdit{last.end, last.end, ","})
+	}
+	return edits
 }
