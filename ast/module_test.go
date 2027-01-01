@@ -3,7 +3,10 @@
 
 package ast
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestAddBazelDep(t *testing.T) {
 	const add = "bazel_dep(name = \"rules_cc\", version = \"0.1.1\")\n"
@@ -15,6 +18,7 @@ func TestAddBazelDep(t *testing.T) {
 		{"no deps, no final newline", `module(name = "m")`, "module(name = \"m\")\n" + add},
 		{"after a multi-line dep", multi + "\nregister()\n", multi + add + "\nregister()\n"},
 		{"last dep without final newline", `bazel_dep(name = "a", version = "1")`, "bazel_dep(name = \"a\", version = \"1\")\n" + add},
+		{"CRLF", "bazel_dep(name = \"a\", version = \"1\")\r\n", "bazel_dep(name = \"a\", version = \"1\")\r\n" + strings.TrimSuffix(add, "\n") + "\r\n"},
 		{"commented dep", "# bazel_dep(name = \"rules_cc\")\n", "# bazel_dep(name = \"rules_cc\")\n" + add},
 		{"present, name second", "bazel_dep(version = \"0.0.9\", name = \"rules_cc\")\n", ""},
 		{"present, positional", "bazel_dep(\"rules_cc\", \"0.0.9\")\n", ""},
