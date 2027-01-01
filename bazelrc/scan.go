@@ -78,9 +78,10 @@ func (s *scanner) peek() (byte, bool) {
 	return s.src[s.pos], true
 }
 
-// isBlank reports whether c is stripped from the ends of a line.
+// isBlank reports whether c is stripped from the ends of a line. A NUL byte
+// separates words but is not stripped.
 func isBlank(c byte) bool {
-	return isSpace(c) || c == '\v' || c == '\f'
+	return c != 0 && isSpace(c) || c == '\v' || c == '\f'
 }
 
 // isSpace reports whether c separates words.

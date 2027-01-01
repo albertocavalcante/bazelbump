@@ -89,14 +89,24 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 		}
 		last = w.End
 	}
+	// A word that ended before a removed one now ends the line. There a
+	// backslash would take in the next line and a space would be stripped.
+	lastKept := len(st.Words) - 1
+	for removed[lastKept] {
+		lastKept--
+	}
+	if lastKept < len(st.Words)-1 && strings.ContainsRune("\\ \t\r\v\f", rune(src[st.Words[lastKept].End-1])) {
+		kept.WriteString(" #")
+	}
 	kept.Write(src[last:st.End])
-	return strings.Join(append(comments, closed(kept.String())), eol), true
+	return strings.Join(append(comments, kept.String()), eol), true
 }
 
 // closed keeps a comment line from continuing onto the next one: Bazel joins
 // lines ending in a backslash before it looks for comments.
 func closed(line string) string {
-	if strings.HasSuffix(line, "\\") {
+	// A trailing "\r" does not help: "\\\r\n" continues a line too.
+	if strings.HasSuffix(strings.TrimSuffix(line, "\r"), "\\") {
 		return line + " #"
 	}
 	return line

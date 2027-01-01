@@ -6,6 +6,7 @@ package transform
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -97,6 +98,24 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 			want:   "# DEPRECATED: gone\r\n# build --legacy\r\nbuild --a=x\\ \r\ntest --y\r\n",
 		},
 		{
+			name:   "dangling backslash at the end of the file",
+			in:     "build --legacy --jobs=4\\",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build --legacy\nbuild --jobs=4\\",
+		},
+		{
+			name:   "dangling backslash after a space",
+			in:     "build --legacy --jobs=4 \\",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build --legacy\nbuild --jobs=4 \\",
+		},
+		{
+			name:   "kept value ending in an escaped space",
+			in:     "build --a=x\\  --legacy\n",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build --legacy\nbuild --a=x\\  #\n",
+		},
+		{
 			name:   "longer name untouched",
 			in:     "build --legacy_mode --jobs=4\n",
 			issues: []*analysis.FlagIssue{deprecated("legacy")},
@@ -135,18 +154,41 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 func FuzzCommentFlags(f *testing.F) {
 	for _, seed := range []string{
 		"build --legacy --jobs=4\ntest --y\n", "build --a=c\\\\ --legacy\nx", "a --legacy --a=x\\ \r\nb",
-		"a --legacy \"x\r\nb", "\va \\\n --legacy \\\n b # c \\", "a --legacy=1\\",
+		"a --legacy \"x\r\nb", "0 --legacy 0\\\r 0", "0 \\\x00 --legacy", "\va \\\n --legacy \\\n b # c \\", "a --legacy=1\\",
 	} {
 		f.Add(seed)
 	}
-	words := func(t *testing.T, content []byte) []string {
-		var out []string
+	// words returns the words of each statement that has any.
+	words := func(t *testing.T, content []byte, drop string) [][]string {
+		var out [][]string
 		for _, st := range bazelrc.Scan(content) {
-			for _, w := range st.Words {
+			removed := make(map[int]bool)
+			for i := 1; i < len(st.Words) && drop != ""; i++ {
+				name, _, hasValue := strings.Cut(st.Words[i].Value, "=")
+				if name != "--"+drop && name != "--no"+drop {
+					continue
+				}
+				removed[i] = true
+				if !hasValue && name == "--"+drop && i+1 < len(st.Words) && !strings.HasPrefix(st.Words[i+1].Value, "-") {
+					i++
+					removed[i] = true
+				}
+			}
+			// A statement with only its command left is commented out.
+			if len(removed) > 0 && len(removed) == len(st.Words)-1 {
+				continue
+			}
+			var values []string
+			for i, w := range st.Words {
 				if w.End > st.End {
 					t.Fatalf("word %q ends at %d, past its statement at %d", w.Value, w.End, st.End)
 				}
-				out = append(out, w.Value)
+				if !removed[i] {
+					values = append(values, w.Value)
+				}
+			}
+			if values != nil {
+				out = append(out, values)
 			}
 		}
 		return out
@@ -156,8 +198,10 @@ func FuzzCommentFlags(f *testing.F) {
 		if strings.Contains(in, "\r") && strings.Contains(strings.ReplaceAll(in, "\r\n", ""), "\n") {
 			t.Skip()
 		}
-		words(t, []byte(in))
+		want := words(t, []byte(in), "legacy")
 		out := commentFlags([]byte(in), []*CommentFlagTransform{{FlagName: "legacy"}})
-		words(t, out)
+		if got := words(t, out, ""); !reflect.DeepEqual(got, want) {
+			t.Errorf("commentFlags(%q) = %q\nwords %q\nwant  %q", in, out, got, want)
+		}
 	})
 }
