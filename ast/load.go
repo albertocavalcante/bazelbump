@@ -178,6 +178,7 @@ func MergeLoads(f *File) (bool, error) {
 	}
 
 	f.modified = f.modified || modified
+	f.reprint = f.reprint || modified
 	return modified, nil
 }
 
@@ -248,6 +249,7 @@ func SortLoads(f *File) (bool, error) {
 	}
 
 	f.modified = true
+	f.reprint = true
 	return true, nil
 }
 
@@ -370,13 +372,15 @@ func findLoadInsertPosition(f *bzl.File, opts EnsureLoadOptions) int {
 // findFirstStatementPosition returns the index for inserting at "top".
 // Accounts for leading comments and docstrings.
 func findFirstStatementPosition(f *bzl.File) int {
+	docstringSeen := false
 	for i, stmt := range f.Stmt {
 		// Skip comment blocks
 		if _, ok := stmt.(*bzl.CommentBlock); ok {
 			continue
 		}
-		// Skip docstrings (string at top of file)
-		if str, ok := stmt.(*bzl.StringExpr); ok && i == 0 && str.TripleQuote {
+		// Skip the docstring, which only comments may precede
+		if str, ok := stmt.(*bzl.StringExpr); ok && !docstringSeen && str.TripleQuote {
+			docstringSeen = true
 			continue
 		}
 		return i

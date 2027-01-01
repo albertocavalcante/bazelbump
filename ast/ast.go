@@ -38,6 +38,13 @@ type File struct {
 	*bzl.File
 	path     string
 	modified bool
+
+	// The source and its statements as parsed, used to write back only what
+	// changed. reprint is set when a change cannot be expressed that way.
+	src      []byte
+	stmts    []bzl.Expr
+	loadArgs map[*bzl.LoadStmt][]loadArg
+	reprint  bool
 }
 
 // ParseFile parses a BUILD or .bzl file from the filesystem.
@@ -55,7 +62,9 @@ func ParseFileContent(path string, data []byte) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	return &File{File: f, path: path}, nil
+	file := &File{File: f, path: path}
+	file.remember(data)
+	return file, nil
 }
 
 // Path returns the file path.
@@ -63,9 +72,14 @@ func (f *File) Path() string {
 	return f.path
 }
 
-// Format returns the formatted file content.
+// Format returns the file content with the changes made by EnsureLoad and
+// RemoveLoad. All other text is returned exactly as parsed. After MergeLoads or
+// SortLoads the whole file is printed again.
 func (f *File) Format() []byte {
-	return Format(f.File)
+	if f.reprint || f.src == nil {
+		return Format(f.File)
+	}
+	return f.splice()
 }
 
 // FormatPreserving returns formatted content with minimal changes.
