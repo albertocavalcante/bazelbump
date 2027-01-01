@@ -82,9 +82,36 @@ func withoutWords(src []byte, st bazelrc.Statement, removed map[int]bool) string
 
 // removeFlag removes the flag and its value from every statement.
 func removeFlag(content []byte, flag string) []byte {
+	return removeFlagWhere(content, flag, func(string) bool { return true })
+}
+
+// removeFlagWhere removes the flag from the statements whose command, such as
+// "build" or "build:ci", is accepted.
+func removeFlagWhere(content []byte, flag string, accept func(command string) bool) []byte {
 	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
+		if len(st.Words) == 0 || !accept(st.Words[0].Value) {
+			return "", false
+		}
 		removed := make(map[int]bool)
+		literal := literalWords(flag)
 		for i := 1; i < len(st.Words); i++ {
+			if literal != nil {
+				if wordsAt(st.Words, i, literal) {
+					for range literal {
+						removed[i] = true
+						i++
+					}
+					i--
+				}
+				continue
+			}
+			if name, value, ok := strings.Cut(flag, "="); ok {
+				// A flag given with a value names only that setting.
+				if st.Words[i].Value == "--"+name+"="+value {
+					removed[i] = true
+				}
+				continue
+			}
 			for _, j := range flagWords(st.Words, i, flag) {
 				removed[j] = true
 				i = j
@@ -101,6 +128,16 @@ func removeFlag(content []byte, flag string) []byte {
 	})
 }
 
+// switchedOff reports whether the word sets a boolean flag to false.
+func switchedOff(word string) bool {
+	_, value, _ := strings.Cut(word, "=")
+	switch strings.ToLower(value) {
+	case "false", "0", "no", "f", "n":
+		return true
+	}
+	return false
+}
+
 // replaceFlag renames the flag, keeping its value and the way it is written.
 func replaceFlag(content []byte, oldName, newName string) []byte {
 	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
@@ -108,16 +145,30 @@ func replaceFlag(content []byte, oldName, newName string) []byte {
 		last := st.Start
 		for _, w := range st.Words[min(1, len(st.Words)):] {
 			match, negated, _ := matchFlag(w.Value, oldName)
-			if !match {
+			// A new flag with a value or written as words replaces the whole
+			// word, so it cannot stand for a flag that is switched off.
+			whole := strings.Contains(newName, "=") || literalWords(newName) != nil
+			if !match || (whole && (negated || switchedOff(w.Value))) {
 				continue
 			}
-			prefix := "--"
+			prefix, replacement := "--", "--"+newName
+			if literalWords(newName) != nil {
+				replacement = newName
+			}
 			if negated {
-				prefix = "--no"
+				prefix, replacement = "--no", "--no"+newName
+				// The opposite of "--noother" is "--other".
+				if positive, ok := strings.CutPrefix(newName, "no"); ok {
+					replacement = "--" + positive
+				}
 			}
 			raw := string(content[w.Start:w.End])
 			text.Write(content[last:w.Start])
-			text.WriteString(strings.Replace(raw, prefix+oldName, prefix+newName, 1))
+			if whole {
+				text.WriteString(replacement)
+			} else {
+				text.WriteString(strings.Replace(raw, prefix+oldName, replacement, 1))
+			}
 			last = w.End
 		}
 		if last == st.Start {

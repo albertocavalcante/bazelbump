@@ -509,8 +509,9 @@ func docRemoveFlag() BuiltinDoc {
 		},
 		Behavior: []string{
 			"Removes all occurrences of --flag and --noflag",
-			"If config is specified, only removes from that config section",
+			"config=\"ci\" covers every command's ci lines; \"build\" or \"build:ci\" only that command",
 			"Handles both boolean and value flags",
+			"\"name=value\" or words such as \"-c opt\" remove only that setting",
 		},
 		Example: `remove_flag("incompatible_enable_cc_toolchain_resolution")
 remove_flag("experimental_flag", config="ci")`,
@@ -531,6 +532,7 @@ func docReplaceFlag() BuiltinDoc {
 		},
 		Behavior: []string{
 			"Finds and replaces the flag in all occurrences",
+			"\"name=value\" or words such as \"-c opt\" replace only that setting",
 			"If new is empty, effectively removes the flag",
 			"Preserves the config section context",
 		},

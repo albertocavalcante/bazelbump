@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/albertocavalcante/bazelbump/ast"
+	"github.com/albertocavalcante/bazelbump/transform"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
@@ -1375,6 +1376,9 @@ func (e *Executor) opRemoveBazelDep(ctx *Context, op *RemoveBazelDepOp) ([]*File
 	return []*FileChange{change}, nil
 }
 
+// bazelrcMode is the mode of a new bazelrc; an existing file keeps its own.
+const bazelrcMode = 0o644
+
 // opRemoveFlag removes a flag from .bazelrc.
 func (e *Executor) opRemoveFlag(ctx *Context, op *RemoveFlagOp) ([]*FileChange, error) {
 	file := op.File
@@ -1391,29 +1395,10 @@ func (e *Executor) opRemoveFlag(ctx *Context, op *RemoveFlagOp) ([]*FileChange, 
 		return nil, err
 	}
 
-	lines := strings.Split(string(content), "\n")
-	var newLines []string
-	changed := false
-
-	for _, line := range lines {
-		// Check if config section matches if specified
-		if op.Config != "" && strings.Contains(line, op.Flag) {
-			if strings.HasPrefix(strings.TrimSpace(line), op.Config+":") {
-				changed = true
-				continue
-			}
-		} else if strings.Contains(line, op.Flag) {
-			changed = true
-			continue
-		}
-		newLines = append(newLines, line)
-	}
-
-	if !changed {
+	newContent := transform.RemoveFlag(content, op.Flag, op.Config)
+	if bytes.Equal(newContent, content) {
 		return nil, nil
 	}
-
-	newContent := []byte(strings.Join(newLines, "\n"))
 
 	change := &FileChange{
 		Path:        filePath,
@@ -1451,15 +1436,15 @@ func (e *Executor) opReplaceFlag(ctx *Context, op *ReplaceFlagOp) ([]*FileChange
 		return nil, err
 	}
 
-	newContent := strings.ReplaceAll(string(content), op.Old, op.New)
-	if newContent == string(content) {
+	newContent := transform.ReplaceFlag(content, op.Old, op.New)
+	if bytes.Equal(newContent, content) {
 		return nil, nil // No change
 	}
 
 	change := &FileChange{
 		Path:        filePath,
 		OldContent:  content,
-		NewContent:  []byte(newContent),
+		NewContent:  newContent,
 		Description: fmt.Sprintf("Replace flag %s with %s", op.Old, op.New),
 	}
 	change.PopulateHunks()
@@ -1468,7 +1453,7 @@ func (e *Executor) opReplaceFlag(ctx *Context, op *ReplaceFlagOp) ([]*FileChange
 		if err := ctx.TrackFile(filePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", filePath, err)
 		}
-		if err := os.WriteFile(filePath, []byte(newContent), 0644); err != nil {
+		if err := os.WriteFile(filePath, newContent, bazelrcMode); err != nil { //nolint:gosec // the recipe names the file, as before
 			return nil, err
 		}
 	}
@@ -1494,37 +1479,17 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 		}
 	}
 
-	// Check if flag already exists
-	if strings.Contains(string(content), op.Flag) {
+	newContent, command, added := transform.EnsureFlag(content, op.Flag, op.Value, op.Config)
+	if !added {
 		return nil, nil
-	}
-
-	// Build the flag line
-	config := op.Config
-	if config == "" {
-		config = "build"
-	}
-	var flagLine string
-	if op.Value != "" {
-		flagLine = fmt.Sprintf("%s --%s=%s", config, op.Flag, op.Value)
-	} else {
-		flagLine = fmt.Sprintf("%s --%s", config, op.Flag)
-	}
-
-	// Append to file
-	var newContent string
-	if len(content) > 0 && !strings.HasSuffix(string(content), "\n") {
-		newContent = string(content) + "\n" + flagLine + "\n"
-	} else {
-		newContent = string(content) + flagLine + "\n"
 	}
 
 	change := &FileChange{
 		Path:        filePath,
 		OldContent:  content,
 		Created:     created,
-		NewContent:  []byte(newContent),
-		Description: fmt.Sprintf("Add flag %s to %s config", op.Flag, config),
+		NewContent:  newContent,
+		Description: fmt.Sprintf("Add flag %s to %s config", op.Flag, command),
 	}
 	change.PopulateHunks()
 
@@ -1532,7 +1497,7 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 		if err := ctx.TrackFile(filePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", filePath, err)
 		}
-		if err := os.WriteFile(filePath, []byte(newContent), 0644); err != nil {
+		if err := os.WriteFile(filePath, newContent, bazelrcMode); err != nil { //nolint:gosec // the recipe names the file, as before
 			return nil, err
 		}
 	}
