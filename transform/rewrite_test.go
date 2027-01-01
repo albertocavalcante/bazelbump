@@ -6,9 +6,11 @@ package transform
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/albertocavalcante/bazelbump/analysis"
+	"github.com/albertocavalcante/bazelbump/bazelrc"
 )
 
 // Commenting out a deprecated flag must not switch off its neighbors.
@@ -83,6 +85,18 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 			want:   "build --jobs=4 \\\n  --dead_code=1\ntest --y\n",
 		},
 		{
+			name:   "kept value ending in backslashes",
+			in:     "build --a=c\\\\ --legacy\ntest --y\n",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build --legacy\nbuild --a=c\\\\ #\ntest --y\n",
+		},
+		{
+			name:   "escaped space at the end, CRLF",
+			in:     "build --legacy --a=x\\ \r\ntest --y\r\n",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   "# DEPRECATED: gone\r\n# build --legacy\r\nbuild --a=x\\ \r\ntest --y\r\n",
+		},
+		{
 			name:   "longer name untouched",
 			in:     "build --legacy_mode --jobs=4\n",
 			issues: []*analysis.FlagIssue{deprecated("legacy")},
@@ -114,4 +128,36 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Whatever the input, commenting a flag out leaves the other words as Bazel
+// read them, and no word reaches past its statement.
+func FuzzCommentFlags(f *testing.F) {
+	for _, seed := range []string{
+		"build --legacy --jobs=4\ntest --y\n", "build --a=c\\\\ --legacy\nx", "a --legacy --a=x\\ \r\nb",
+		"a --legacy \"x\r\nb", "\va \\\n --legacy \\\n b # c \\", "a --legacy=1\\",
+	} {
+		f.Add(seed)
+	}
+	words := func(t *testing.T, content []byte) []string {
+		var out []string
+		for _, st := range bazelrc.Scan(content) {
+			for _, w := range st.Words {
+				if w.End > st.End {
+					t.Fatalf("word %q ends at %d, past its statement at %d", w.Value, w.End, st.End)
+				}
+				out = append(out, w.Value)
+			}
+		}
+		return out
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		// Bazel joins CRLF and LF continuations in two passes; Scan in one.
+		if strings.Contains(in, "\r") && strings.Contains(strings.ReplaceAll(in, "\r\n", ""), "\n") {
+			t.Skip()
+		}
+		words(t, []byte(in))
+		out := commentFlags([]byte(in), []*CommentFlagTransform{{FlagName: "legacy"}})
+		words(t, out)
+	})
 }

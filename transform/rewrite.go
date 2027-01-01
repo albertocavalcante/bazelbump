@@ -90,7 +90,7 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 		last = w.End
 	}
 	kept.Write(src[last:st.End])
-	return strings.Join(append(comments, kept.String()), eol), true
+	return strings.Join(append(comments, closed(kept.String())), eol), true
 }
 
 // closed keeps a comment line from continuing onto the next one: Bazel joins

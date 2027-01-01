@@ -39,6 +39,14 @@ func TestScan(t *testing.T) {
 			},
 		},
 		{
+			name: "leading whitespace and a final escape",
+			in:   "\v\f a=x\\ \r\nb",
+			want: []statement{
+				{Values: []string{"a=x"}, Raw: []string{`a=x\`}, Lines: []int{1}},
+				{Values: []string{"b"}, Raw: []string{"b"}, Lines: []int{2}},
+			},
+		},
+		{
 			name: "continuations",
 			in:   "build \\\r\n  --a \\\r\n  --b#c\r\n",
 			want: []statement{{

@@ -96,7 +96,8 @@ func (s *scanner) statement() Statement {
 			break
 		}
 		switch {
-		case isSpace(c):
+		// Leading whitespace is stripped from a line, like trailing.
+		case isSpace(c) || (len(st.Words) == 0 && isBlank(c)):
 			s.pos++
 		case c == '#':
 			var comment []byte
@@ -134,11 +135,15 @@ func (s *scanner) word() Word {
 			break
 		}
 		s.pos++
+		// peek may skip past whitespace that is no part of the word, so the
+		// end moves only over bytes the word takes.
+		w.End = s.pos
 		switch {
 		case c == '\\':
 			if next, ok := s.peek(); ok {
 				value = append(value, next)
 				s.pos++
+				w.End = s.pos
 			}
 		case quote != 0 && c == quote:
 			quote = 0
@@ -147,7 +152,6 @@ func (s *scanner) word() Word {
 		default:
 			value = append(value, c)
 		}
-		w.End = s.pos
 	}
 	w.Value = string(value)
 	return w
