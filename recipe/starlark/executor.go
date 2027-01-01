@@ -1284,6 +1284,9 @@ func (e *Executor) opEnsureBazelDep(ctx *Context, op *EnsureBazelDepOp) ([]*File
 	return []*FileChange{change}, nil
 }
 
+// moduleFileMode is not used for an existing file, which keeps its own.
+const moduleFileMode = 0o644
+
 func warnNoBazelDep(name string) {
 	fmt.Fprintf(os.Stderr, "warning: no bazel_dep named %q in MODULE.bazel\n", name)
 }
@@ -1323,7 +1326,7 @@ func (e *Executor) opUpdateBazelDep(ctx *Context, op *UpdateBazelDepOp) ([]*File
 		if err := ctx.TrackFile(modulePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", modulePath, err)
 		}
-		if err := os.WriteFile(modulePath, newContent, 0644); err != nil {
+		if err := os.WriteFile(modulePath, newContent, moduleFileMode); err != nil { //nolint:gosec // a fixed name in the project
 			return nil, err
 		}
 	}
