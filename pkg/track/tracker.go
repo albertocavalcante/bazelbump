@@ -6,7 +6,8 @@
 // The tracker system supports two strategies:
 //   - Git strategy: For git repositories, tracks modified files and uses
 //     git checkout to undo changes.
-//   - File strategy: For non-git directories, uses copy-on-write snapshots
+//   - File strategy: Uses copy-on-write snapshots. Recipe runs always use it,
+//     in git repositories too.
 //     to enable undo functionality.
 //
 // The tracker writes state to .bazelbump/last-run.json and snapshots to
@@ -73,6 +74,10 @@ type RunInfo struct {
 
 	// SnapshotID is the snapshot identifier (for file strategy).
 	SnapshotID string `json:"snapshot_id,omitempty"`
+
+	// BeforeHashes maps each modified file to the hash of its content before
+	// the run, empty if the run created it (for file strategy).
+	BeforeHashes map[string]string `json:"before_hashes,omitempty"`
 
 	// AfterHashes maps each modified file to the hash of its content when the
 	// run ended, empty if the run left no file (for file strategy).
@@ -190,7 +195,7 @@ func WriteLastRun(projectPath string, info *RunInfo) error {
 		return fmt.Errorf("failed to marshal run info: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := writeFileAtomic(path, data); err != nil {
 		return fmt.Errorf("failed to write last-run.json: %w", err)
 	}
 

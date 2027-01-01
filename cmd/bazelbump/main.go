@@ -2246,6 +2246,11 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		}
 	}
 
+	// A resumed run is recorded on its own, so say how to undo the first part.
+	if stateOpts != nil && (stateOpts.resume || stateOpts.resumeRun != "") && !dryRun {
+		warnResumedUndo(projectPath)
+	}
+
 	// Record what the run changes so that it can be undone
 	tracker, err := startTracking(projectPath, recipe.Name, dryRun)
 	if err != nil {
@@ -2263,6 +2268,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		execInterp := recipestar.NewInterpreter(interpOpts...)
 		recipe, parseErr = execInterp.LoadFile(absPath)
 		if parseErr != nil {
+			finishTracking(tracker, false)
 			return fmt.Errorf("failed to parse recipe: %w", parseErr)
 		}
 		result, err = executor.ExecuteWithState(recipe, baseOpts)

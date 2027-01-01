@@ -18,6 +18,10 @@ func startTracking(projectPath, recipeName string, dryRun bool) (track.Tracker, 
 	if dryRun {
 		return nil, nil
 	}
+	// Recording into a mistyped path would create it.
+	if info, err := os.Stat(projectPath); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("project directory %s not found", projectPath)
+	}
 	tracker, err := track.NewTracker(track.TrackerOptions{
 		ProjectPath:       projectPath,
 		ForceFileStrategy: true,
@@ -43,4 +47,14 @@ func finishTracking(tracker track.Tracker, success bool) {
 	if err := tracker.AfterRun(context.Background(), success); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to record the run for undo: %v\n", err)
 	}
+}
+
+// warnResumedUndo says that undo will not cover what was changed before a resume.
+func warnResumedUndo(projectPath string) {
+	info, err := track.ReadLastRun(projectPath)
+	if err != nil || info.SnapshotID == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Note: undo restores only what the resumed run changes. "+
+		"To undo the earlier part afterwards, run: bazelbump undo --snapshot %s\n", info.SnapshotID)
 }

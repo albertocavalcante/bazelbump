@@ -4,12 +4,15 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/albertocavalcante/bazelbump/pkg/track"
 )
 
 const starRecipe = `recipe(
@@ -107,6 +110,115 @@ func TestUndoKeepsLaterEdits(t *testing.T) {
 	}
 	if got, _ := os.ReadFile("BUILD.bazel"); string(got) != "cc_library(name = \"a\")\n" {
 		t.Errorf("BUILD.bazel = %q", got)
+	}
+}
+
+func TestUndoRefusesToGuess(t *testing.T) {
+	const original = "cc_library(name = \"a\")\n"
+	setup := func(t *testing.T) string {
+		t.Helper()
+		t.Setenv("HOME", t.TempDir())
+		dir := t.TempDir()
+		write(t, dir, "MODULE.bazel", "module(name = \"demo\")\n")
+		write(t, dir, "BUILD.bazel", original)
+		t.Chdir(dir)
+		if err := runRecipeRun([]string{"autoload-migration"}); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	snapshot := func(t *testing.T) (string, *track.RunInfo) {
+		t.Helper()
+		info, err := track.ReadLastRun(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(track.SnapshotsDir("."), info.SnapshotID), info
+	}
+
+	t.Run("missing backup", func(t *testing.T) {
+		setup(t)
+		dir, _ := snapshot(t)
+		if err := os.RemoveAll(filepath.Join(dir, "files")); err != nil {
+			t.Fatal(err)
+		}
+		if err := runUndo([]string{"--force"}); err == nil {
+			t.Fatal("undo succeeded without backups")
+		}
+		for _, name := range []string{"MODULE.bazel", "BUILD.bazel"} {
+			if _, err := os.Stat(name); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+
+	t.Run("interrupted run", func(t *testing.T) {
+		setup(t)
+		dir, info := snapshot(t)
+		// An interrupted run never records what it left.
+		info.AfterHashes = nil
+		data, err := json.Marshal(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, "metadata.json", string(data))
+		write(t, ".", ".bazelbump/last-run.json", string(data))
+		if err := runUndo(nil); err == nil {
+			t.Fatal("undo overwrote files of an interrupted run without --force")
+		}
+		if err := runUndo([]string{"--force"}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile("BUILD.bazel"); string(got) != original {
+			t.Errorf("BUILD.bazel = %q", got)
+		}
+	})
+
+	t.Run("path outside the project", func(t *testing.T) {
+		project := setup(t)
+		dir, info := snapshot(t)
+		victim := filepath.Join(filepath.Dir(project), "victim")
+		write(t, filepath.Dir(project), "victim", "keep\n")
+		info.ModifiedFiles = []string{"../victim"}
+		info.BeforeHashes = map[string]string{"../victim": ""}
+		data, err := json.Marshal(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, "metadata.json", string(data))
+		write(t, ".", ".bazelbump/last-run.json", string(data))
+		if err := runUndo([]string{"--force"}); err == nil {
+			t.Fatal("undo accepted a path outside the project")
+		}
+		if _, err := os.Stat(victim); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func TestUndoOneFileUnderTwoNames(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "real.txt", "aa")
+	if err := os.Symlink("real.txt", filepath.Join(dir, "alias.txt")); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+	tracker, err := startTracking(dir, "alias", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ name, content string }{{"alias.txt", "ab"}, {"real.txt", "abab"}} {
+		if err := tracker.TrackFile(filepath.Join(dir, step.name)); err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, step.name, step.content)
+	}
+	finishTracking(tracker, true)
+
+	if err := tracker.Undo(""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "real.txt")); string(got) != "aa" {
+		t.Errorf("real.txt = %q, want %q", got, "aa")
 	}
 }
 

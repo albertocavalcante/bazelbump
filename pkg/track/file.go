@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,17 +34,16 @@ type fileTracker struct {
 	startTime     time.Time
 	snapshotID    string
 	snapshotDir   string
-	modifiedFiles map[string]bool
-	backedUp      map[string]bool // tracks which files have been backed up
-	previousRun   []byte          // last-run.json before this run, nil if none
+	modifiedFiles []string // in the order they were first tracked
+	beforeHashes  map[string]string
+	previousRun   []byte // last-run.json before this run, nil if none
 }
 
 // newFileTracker creates a new file-based tracker.
 func newFileTracker(opts TrackerOptions) (*fileTracker, error) {
 	return &fileTracker{
-		opts:          opts,
-		modifiedFiles: make(map[string]bool),
-		backedUp:      make(map[string]bool),
+		opts:         opts,
+		beforeHashes: make(map[string]string),
 	}, nil
 }
 
@@ -56,8 +56,8 @@ func (t *fileTracker) Strategy() string {
 func (t *fileTracker) BeforeRun(ctx context.Context, recipeName string) error {
 	t.recipeName = recipeName
 	t.startTime = time.Now()
-	t.modifiedFiles = make(map[string]bool)
-	t.backedUp = make(map[string]bool)
+	t.modifiedFiles = nil
+	t.beforeHashes = make(map[string]string)
 
 	// Generate snapshot ID based on timestamp
 	t.snapshotID = t.startTime.Format("20060102-150405")
@@ -120,32 +120,36 @@ func fileHash(path string) (string, error) {
 }
 
 // writeRunInfo records the run in the snapshot and in last-run.json.
-func (t *fileTracker) writeRunInfo(success bool, hashes map[string]string) error {
-	files := make([]string, 0, len(t.modifiedFiles))
-	for f := range t.modifiedFiles {
-		files = append(files, f)
-	}
-	sort.Strings(files)
-
+func (t *fileTracker) writeRunInfo(success bool, after map[string]string) error {
 	info := &RunInfo{
 		Recipe:        t.recipeName,
 		Timestamp:     t.startTime,
-		ModifiedFiles: files,
+		ModifiedFiles: t.modifiedFiles,
 		Strategy:      StrategyFile,
 		Success:       success,
 		SnapshotID:    t.snapshotID,
-		AfterHashes:   hashes,
+		BeforeHashes:  t.beforeHashes,
+		AfterHashes:   after,
 	}
 
 	metaData, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal snapshot metadata: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(t.snapshotDir, "metadata.json"), metaData, fileMode); err != nil {
+	if err := writeFileAtomic(filepath.Join(t.snapshotDir, "metadata.json"), metaData); err != nil {
 		return fmt.Errorf("failed to write snapshot metadata: %w", err)
 	}
 
 	return WriteLastRun(t.opts.ProjectPath, info)
+}
+
+// writeFileAtomic replaces path so that a reader never sees part of data.
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, fileMode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // TrackFile backs up a file before modification (copy-on-write).
@@ -163,28 +167,29 @@ func (t *fileTracker) TrackFile(path string) error {
 	}
 
 	// Only backup once per file (copy-on-write)
-	if t.backedUp[relPath] {
+	if _, ok := t.beforeHashes[relPath]; ok {
 		return nil
 	}
 
 	if t.opts.DryRun {
-		t.backedUp[relPath] = true
+		t.beforeHashes[relPath] = ""
+		t.modifiedFiles = append(t.modifiedFiles, relPath)
 		return nil
 	}
 
-	// Create backup if file exists
-	if _, err := os.Stat(absPath); err == nil {
-		if copyErr := copyFile(absPath, backupPath(t.snapshotDir, relPath)); copyErr != nil {
-			return fmt.Errorf("failed to backup %s: %w", relPath, copyErr)
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("failed to stat %s: %w", path, err)
+	before, err := fileHash(absPath)
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", relPath, err)
 	}
-	// If file doesn't exist, we record it but don't backup
-	// (it's a new file that will be created)
+	// A file that does not exist yet has nothing to back up.
+	if before != "" {
+		if err := copyFile(absPath, backupPath(t.snapshotDir, relPath)); err != nil {
+			return fmt.Errorf("failed to backup %s: %w", relPath, err)
+		}
+	}
 
-	t.backedUp[relPath] = true
-	t.modifiedFiles[relPath] = true
+	t.beforeHashes[relPath] = before
+	t.modifiedFiles = append(t.modifiedFiles, relPath)
 
 	// Record the run before the file changes, so an interrupted run can be
 	// undone too.
@@ -199,17 +204,13 @@ func (t *fileTracker) AfterRun(ctx context.Context, success bool) error {
 
 	hashes := make(map[string]string, len(t.modifiedFiles))
 	changed := false
-	for relPath := range t.modifiedFiles {
-		before, err := fileHash(backupPath(t.snapshotDir, relPath))
-		if err != nil {
-			return fmt.Errorf("failed to read backup of %s: %w", relPath, err)
-		}
+	for _, relPath := range t.modifiedFiles {
 		after, err := fileHash(filepath.Join(t.opts.ProjectPath, relPath))
 		if err != nil {
 			return fmt.Errorf("failed to read %s: %w", relPath, err)
 		}
 		hashes[relPath] = after
-		changed = changed || before != after
+		changed = changed || t.beforeHashes[relPath] != after
 	}
 
 	// A run that changed nothing, or was rolled back, leaves the previous run
@@ -238,7 +239,7 @@ func (t *fileTracker) discard() error {
 
 	lastRun := LastRunPath(t.opts.ProjectPath)
 	if t.previousRun != nil {
-		return os.WriteFile(lastRun, t.previousRun, fileMode)
+		return writeFileAtomic(lastRun, t.previousRun)
 	}
 	if err := os.Remove(lastRun); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove last-run.json: %w", err)
@@ -246,26 +247,18 @@ func (t *fileTracker) discard() error {
 	return nil
 }
 
-// ChangedSinceRun returns the files of info whose content is neither what the
-// run left nor what it found, so undoing would lose a later edit.
+// ChangedSinceRun returns the files of info that hold neither what the run
+// found nor what it left, so undoing could lose a later edit. A run that was
+// interrupted did not record what it left.
 func ChangedSinceRun(projectPath string, info *RunInfo) ([]string, error) {
-	snapshotDir := filepath.Join(SnapshotsDir(projectPath), info.SnapshotID)
-
 	var changed []string
 	for _, relPath := range info.ModifiedFiles {
-		after, ok := info.AfterHashes[relPath]
-		if !ok {
-			continue
-		}
 		current, err := fileHash(filepath.Join(projectPath, relPath))
 		if err != nil {
 			return nil, fmt.Errorf("failed to read %s: %w", relPath, err)
 		}
-		before, err := fileHash(backupPath(snapshotDir, relPath))
-		if err != nil {
-			return nil, fmt.Errorf("failed to read backup of %s: %w", relPath, err)
-		}
-		if current != after && current != before {
+		after, ok := info.AfterHashes[relPath]
+		if current != info.BeforeHashes[relPath] && (!ok || current != after) {
 			changed = append(changed, relPath)
 		}
 	}
@@ -300,54 +293,57 @@ func (t *fileTracker) GetLastRun() (*RunInfo, error) {
 
 // Undo restores files from a snapshot.
 func (t *fileTracker) Undo(snapshotID string) error {
-	var info *RunInfo
-	var snapshotDir string
-
 	if snapshotID == "" {
 		// Use last run
-		var err error
-		info, err = t.GetLastRun()
+		info, err := t.GetLastRun()
 		if err != nil {
 			return err
 		}
-		if info.Strategy != "file" {
+		if info.Strategy != StrategyFile {
 			return fmt.Errorf("last run used %s strategy, not file", info.Strategy)
 		}
 		snapshotID = info.SnapshotID
 	}
 
-	snapshotDir = filepath.Join(SnapshotsDir(t.opts.ProjectPath), snapshotID)
-
-	// Check snapshot exists
-	if _, err := os.Stat(snapshotDir); os.IsNotExist(err) {
-		return fmt.Errorf("snapshot %s not found", snapshotID)
+	info, err := ReadSnapshot(t.opts.ProjectPath, snapshotID)
+	if err != nil {
+		return err
 	}
+	snapshotDir := filepath.Join(SnapshotsDir(t.opts.ProjectPath), snapshotID)
 
-	if info == nil {
-		var err error
-		info, err = ReadSnapshot(t.opts.ProjectPath, snapshotID)
+	// Check every file before touching any, so a damaged snapshot changes nothing.
+	for _, relPath := range info.ModifiedFiles {
+		if !filepath.IsLocal(relPath) {
+			return fmt.Errorf("snapshot %s names %s, which is outside the project", snapshotID, relPath)
+		}
+		before, ok := info.BeforeHashes[relPath]
+		if !ok {
+			return fmt.Errorf("snapshot %s does not say what %s held", snapshotID, relPath)
+		}
+		if before == "" {
+			continue
+		}
+		backup, err := fileHash(backupPath(snapshotDir, relPath))
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to read backup of %s: %w", relPath, err)
+		}
+		if backup != before {
+			return fmt.Errorf("backup of %s is missing or damaged", relPath)
 		}
 	}
 
-	// Restore each modified file
-	for _, relPath := range info.ModifiedFiles {
-		backup := backupPath(snapshotDir, relPath)
+	// Newest first: when two paths name one file, the oldest content wins.
+	for _, relPath := range slices.Backward(info.ModifiedFiles) {
 		targetPath := filepath.Join(t.opts.ProjectPath, relPath)
-
-		if _, err := os.Stat(backup); os.IsNotExist(err) {
-			// No backup means it was a new file - delete it
+		if info.BeforeHashes[relPath] == "" {
+			// The run created this file.
 			if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("failed to remove new file %s: %w", relPath, err)
 			}
-		} else if err != nil {
-			return fmt.Errorf("failed to stat backup %s: %w", relPath, err)
-		} else {
-			// Restore from backup
-			if err := restoreFile(backup, targetPath); err != nil {
-				return fmt.Errorf("failed to restore %s: %w", relPath, err)
-			}
+			continue
+		}
+		if err := restoreFile(backupPath(snapshotDir, relPath), targetPath); err != nil {
+			return fmt.Errorf("failed to restore %s: %w", relPath, err)
 		}
 	}
 
@@ -471,6 +467,11 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer dstFile.Close()
+
+	// The umask may have narrowed the mode of a new file.
+	if err := dstFile.Chmod(srcInfo.Mode().Perm()); err != nil {
+		return err
+	}
 
 	_, err = io.Copy(dstFile, srcFile)
 	return err
