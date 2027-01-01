@@ -48,7 +48,7 @@ func ScanLines(path string, src []byte) (lines []ScanLine, bound map[string]bool
 	for i, text := range strings.Split(string(src), "\n") {
 		line := ScanLine{Text: strings.TrimSuffix(text, "\r"), Code: strings.TrimSuffix(masked[i], "\r")}
 		for _, load := range loads {
-			line.Load = line.Load || (load[0] <= i+1 && i+1 <= load[1])
+			line.Load = line.Load || (load[0] <= i+1 && i < load[1])
 		}
 		lines = append(lines, line)
 	}

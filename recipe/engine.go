@@ -252,28 +252,31 @@ func scanFileForRules(path string, patterns []*regexp.Regexp) ([]DetectedRule, e
 	for i, line := range lines {
 		// Rule usage is looked for in code only.
 		for _, pattern := range patterns {
-			if match := pattern.FindString(line.Code); match != "" {
-				// Extract rule name (remove trailing paren/whitespace)
-				ruleName := strings.TrimRight(match, "( \t")
-
-				// Skip if already loaded or defined here
-				if bound[ruleName] {
-					continue
-				}
-
-				// Get mapping to determine family
-				mapping, ok := GetMapping(ruleName)
-				if !ok {
-					continue
-				}
-
-				rules = append(rules, DetectedRule{
-					File:   path,
-					Line:   i + 1,
-					Rule:   ruleName,
-					Family: mapping.Family,
-				})
+			match := pattern.FindString(line.Code)
+			if match == "" {
+				continue
 			}
+
+			// Extract rule name (remove trailing paren/whitespace)
+			ruleName := strings.TrimRight(match, "( \t")
+
+			// Skip if already loaded or defined here
+			if bound[ruleName] {
+				continue
+			}
+
+			// Get mapping to determine family
+			mapping, ok := GetMapping(ruleName)
+			if !ok {
+				continue
+			}
+
+			rules = append(rules, DetectedRule{
+				File:   path,
+				Line:   i + 1,
+				Rule:   ruleName,
+				Family: mapping.Family,
+			})
 		}
 	}
 
