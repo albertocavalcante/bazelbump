@@ -128,6 +128,16 @@ func removeFlagWhere(content []byte, flag string, accept func(command string) bo
 	})
 }
 
+// switchedOff reports whether the word sets a boolean flag to false.
+func switchedOff(word string) bool {
+	_, value, _ := strings.Cut(word, "=")
+	switch strings.ToLower(value) {
+	case "false", "0", "no", "f", "n":
+		return true
+	}
+	return false
+}
+
 // replaceFlag renames the flag, keeping its value and the way it is written.
 func replaceFlag(content []byte, oldName, newName string) []byte {
 	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
@@ -135,12 +145,16 @@ func replaceFlag(content []byte, oldName, newName string) []byte {
 		last := st.Start
 		for _, w := range st.Words[min(1, len(st.Words)):] {
 			match, negated, _ := matchFlag(w.Value, oldName)
-			hasOwnValue := strings.Contains(newName, "=")
-			// "--noname" cannot take the value of the new flag.
-			if !match || (negated && hasOwnValue) {
+			// A new flag with a value or written as words replaces the whole
+			// word, so it cannot stand for a flag that is switched off.
+			whole := strings.Contains(newName, "=") || literalWords(newName) != nil
+			if !match || (whole && (negated || switchedOff(w.Value))) {
 				continue
 			}
 			prefix, replacement := "--", "--"+newName
+			if literalWords(newName) != nil {
+				replacement = newName
+			}
 			if negated {
 				prefix, replacement = "--no", "--no"+newName
 				// The opposite of "--noother" is "--other".
@@ -150,7 +164,7 @@ func replaceFlag(content []byte, oldName, newName string) []byte {
 			}
 			raw := string(content[w.Start:w.End])
 			text.Write(content[last:w.Start])
-			if hasOwnValue {
+			if whole {
 				text.WriteString(replacement)
 			} else {
 				text.WriteString(strings.Replace(raw, prefix+oldName, replacement, 1))

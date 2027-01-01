@@ -90,11 +90,15 @@ func ReplaceFlag(content []byte, oldFlag, newFlag string) []byte {
 	}
 	oldName := strings.TrimSuffix(strings.TrimPrefix(oldFlag, "--"), "=")
 	newName := strings.TrimSuffix(strings.TrimPrefix(newFlag, "--"), "=")
+	literal := literalWords(newFlag) != nil
 	if strings.Contains(oldName, "=") {
-		if literalWords(newFlag) == nil {
+		if !literal {
 			newFlag = "--" + newName
 		}
 		return replaceWords(content, []string{"--" + oldName}, newFlag)
+	}
+	if literal {
+		newName = newFlag
 	}
 	return replaceFlag(content, oldName, newName)
 }
