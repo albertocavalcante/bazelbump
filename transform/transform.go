@@ -153,6 +153,10 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 	// Group issues by file
 	byFile := make(map[string][]*analysis.FlagIssue)
 	for _, issue := range issues {
+		// An imported file outside the project may be shared with others.
+		if issue.Outside {
+			continue
+		}
 		byFile[issue.File] = append(byFile[issue.File], issue)
 	}
 

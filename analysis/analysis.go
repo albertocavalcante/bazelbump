@@ -24,14 +24,17 @@
 package analysis
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/albertocavalcante/bazelbump/bazelrc"
 	"github.com/albertocavalcante/bazelbump/flagdb"
+	"github.com/albertocavalcante/bazelbump/internal/version"
 )
 
 // IssueType categorizes the type of flag issue.
@@ -58,6 +61,7 @@ type FlagIssue struct {
 	Suggestion string    // Actionable suggestion for resolving the issue
 	OldDefault string    // Previous default value (for default_changed)
 	NewDefault string    // New default value (for default_changed)
+	Outside    bool      // File resolves to a place outside the project; not patched
 }
 
 // AnalysisResult contains the results of analyzing a project for Bazel upgrade issues.
@@ -67,6 +71,7 @@ type AnalysisResult struct {
 	ToVersion    string      // Target Bazel version
 	FlagIssues   []FlagIssue // List of flag issues found
 	FilesScanned int         // Number of .bazelrc files scanned
+	Warnings     []string    // Imports that could not be read
 }
 
 // Analyzer performs Bazel upgrade impact analysis on a project.
@@ -170,14 +175,17 @@ func (a *Analyzer) Analyze() (*AnalysisResult, error) {
 		return nil, fmt.Errorf("find bazelrc files: %w", err)
 	}
 
-	result.FilesScanned = len(bazelrcFiles)
+	files, warnings, err := a.loadBazelrcFiles(bazelrcFiles)
+	if err != nil {
+		return nil, err
+	}
+
+	result.FilesScanned = len(files)
+	result.Warnings = warnings
 
 	// Analyze each file
-	for _, filePath := range bazelrcFiles {
-		issues, err := a.analyzeFile(filePath, removedFlags, deprecatedFlags, defaultChangedFlags)
-		if err != nil {
-			return nil, fmt.Errorf("analyze %s: %w", filePath, err)
-		}
+	for _, file := range files {
+		issues := a.analyzeFile(file, removedFlags, deprecatedFlags, defaultChangedFlags)
 		result.FlagIssues = append(result.FlagIssues, issues...)
 	}
 
@@ -214,22 +222,163 @@ func (a *Analyzer) findBazelrcFiles() ([]string, error) {
 	return files, nil
 }
 
+// loadBazelrcFiles parses the given files and every file they import, each one
+// once. It returns a warning for each import Bazel needs and cannot be read.
+func (a *Analyzer) loadBazelrcFiles(paths []string) (files []*bazelrc.File, warnings []string, err error) {
+	var seen []os.FileInfo
+
+	// load fails only if path itself cannot be read.
+	var load func(path, workspace string) error
+	load = func(path, workspace string) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		if slices.ContainsFunc(seen, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+			return nil
+		}
+		file, err := bazelrc.ParseFile(path)
+		if err != nil {
+			return err
+		}
+		seen = append(seen, info)
+		files = append(files, file)
+
+		for _, imp := range file.Imports {
+			if imp.Version != nil && !versionMatches(a.toVersion, imp.Version) {
+				continue
+			}
+			if err := load(resolveImport(workspace, imp.Path), workspace); err != nil && !imp.Optional {
+				warnings = append(warnings, fmt.Sprintf("%s:%d: import %s: %v", path, imp.Line, imp.Path, err))
+			}
+		}
+		return nil
+	}
+
+	for _, path := range paths {
+		// A dangling link named like a bazelrc is nothing Bazel reads.
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := load(path, a.workspaceOf(path)); err != nil {
+			return nil, nil, fmt.Errorf("analyze %s: %w", path, err)
+		}
+	}
+
+	return files, warnings, nil
+}
+
+// workspaceOf returns what %workspace% stands for in the given file: the closest
+// directory above it that is a Bazel workspace, or the project directory.
+func (a *Analyzer) workspaceOf(path string) string {
+	isWorkspace := func(dir string) bool {
+		return slices.ContainsFunc([]string{"MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE"},
+			func(marker string) bool {
+				info, err := os.Stat(filepath.Join(dir, marker))
+				return err == nil && info.Mode().IsRegular()
+			})
+	}
+
+	project := filepath.Clean(a.projectPath)
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if isWorkspace(dir) {
+			return dir
+		}
+		if dir == project || dir == filepath.Dir(dir) {
+			break
+		}
+	}
+
+	// The project may be a folder of a larger workspace.
+	dir, err := filepath.Abs(project)
+	for err == nil && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+		if isWorkspace(dir) {
+			return dir
+		}
+	}
+
+	return project
+}
+
+// resolveImport returns the file an import path names. Relative paths are taken
+// from the workspace root, where Bazel is usually run.
+func resolveImport(workspace, path string) string {
+	if rest, ok := strings.CutPrefix(path, "%workspace%"); ok {
+		return filepath.Join(workspace, rest)
+	}
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(workspace, path)
+}
+
+// versionMatches reports whether Bazel of the given version follows a
+// try-import-if-bazel-version with this condition. It is true if either version
+// cannot be read.
+func versionMatches(bazel string, condition *bazelrc.VersionCondition) bool {
+	have, errHave := version.Parse(bazel)
+	want, errWant := version.Parse(condition.Version)
+	if errHave != nil || errWant != nil {
+		return true
+	}
+
+	order := have.Compare(want)
+	switch condition.Operator {
+	case "<":
+		return order < 0
+	case "<=":
+		return order <= 0
+	case ">":
+		return order > 0
+	case ">=":
+		return order >= 0
+	case "==":
+		return order == 0
+	case "!=":
+		return order != 0
+	case "~":
+		// ~8 is any 8.x; ~8.1 and ~8.1.4 stay within 8.1.
+		sameMinor := have.Minor() == want.Minor() || !strings.Contains(condition.Version, ".")
+		return order >= 0 && have.Major() == want.Major() && sameMinor
+	default:
+		return true
+	}
+}
+
+// within reports whether path, with links resolved, is inside dir.
+func within(dir, path string) bool {
+	resolve := func(p string) (string, error) {
+		p, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Abs(p)
+	}
+	root, err := resolve(dir)
+	if err != nil {
+		return false
+	}
+	target, err := resolve(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, target)
+	return err == nil && filepath.IsLocal(rel)
+}
+
 // analyzeFile analyzes a single .bazelrc file for flag issues.
 func (a *Analyzer) analyzeFile(
-	filePath string,
+	file *bazelrc.File,
 	removedFlags map[string]*flagdb.Flag,
 	deprecatedFlags map[string]*flagdb.FlagChange,
 	defaultChangedFlags map[string]*flagdb.FlagChange,
-) ([]FlagIssue, error) {
-	file, err := bazelrc.ParseFile(filePath)
-	if err != nil {
-		// Skip files that can't be parsed (may not exist or be invalid)
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
+) []FlagIssue {
+	filePath := file.Path
+	outside := !within(a.projectPath, filePath)
 	var issues []FlagIssue
 
 	for _, line := range file.Lines {
@@ -237,7 +386,11 @@ func (a *Analyzer) analyzeFile(
 			continue
 		}
 
-		for _, flag := range line.Flags {
+		if line.Command == "import" || line.Command == "try-import" {
+			continue
+		}
+
+		for i, flag := range line.Flags {
 			flagName := extractFlagName(flag)
 			if flagName == "" {
 				continue
@@ -249,7 +402,7 @@ func (a *Analyzer) analyzeFile(
 					FlagName:   flagName,
 					IssueType:  FlagRemoved,
 					File:       filePath,
-					Line:       line.Number,
+					Line:       line.FlagLines[i],
 					Command:    line.Command,
 					Config:     line.Config,
 					RawFlag:    flag,
@@ -264,7 +417,7 @@ func (a *Analyzer) analyzeFile(
 					FlagName:   flagName,
 					IssueType:  FlagDeprecated,
 					File:       filePath,
-					Line:       line.Number,
+					Line:       line.FlagLines[i],
 					Command:    line.Command,
 					Config:     line.Config,
 					RawFlag:    flag,
@@ -281,7 +434,7 @@ func (a *Analyzer) analyzeFile(
 						FlagName:   flagName,
 						IssueType:  FlagDefaultChanged,
 						File:       filePath,
-						Line:       line.Number,
+						Line:       line.FlagLines[i],
 						Command:    line.Command,
 						Config:     line.Config,
 						RawFlag:    flag,
@@ -294,7 +447,11 @@ func (a *Analyzer) analyzeFile(
 		}
 	}
 
-	return issues, nil
+	for i := range issues {
+		issues[i].Outside = outside
+	}
+
+	return issues
 }
 
 // extractFlagName extracts the flag name from a flag string.
