@@ -60,7 +60,7 @@ func stringArg(call *bzl.CallExpr, name string, position int) *bzl.StringExpr {
 
 // AddBazelDep adds a bazel_dep to a MODULE.bazel file, after the last one or at
 // the end. It reports false, with src unchanged, if the module is already there.
-func AddBazelDep(src []byte, name, version string) ([]byte, bool, error) {
+func AddBazelDep(src []byte, name, version string) (out []byte, added bool, err error) {
 	deps, err := bazelDeps(src)
 	if err != nil {
 		return nil, false, err
