@@ -85,5 +85,13 @@ func AddBazelDep(src []byte, name, version string) (out []byte, added bool, err 
 	if pos > 0 && src[pos-1] != '\n' {
 		line = eol + line
 	}
-	return slices.Concat(src[:pos], []byte(line), src[pos:]), true, nil
+	out = slices.Concat(src[:pos], []byte(line), src[pos:])
+
+	// Code sharing a line with the last call can put the new line inside
+	// another expression, so check that it is a call of its own.
+	after, err := bazelDeps(out)
+	if err != nil || len(after) != len(deps)+1 {
+		return nil, false, fmt.Errorf("cannot add bazel_dep %q: put each bazel_dep on its own lines", name)
+	}
+	return out, true, nil
 }

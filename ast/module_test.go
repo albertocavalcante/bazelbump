@@ -42,4 +42,15 @@ func TestAddBazelDep(t *testing.T) {
 	if _, _, err := AddBazelDep([]byte("bazel_dep("), "rules_cc", "0.1.1"); err == nil {
 		t.Error("expected an error for a file that does not parse")
 	}
+
+	const dep = "bazel_dep(name = \"a\", version = \"1\")"
+	for _, in := range []string{
+		dep + "; x(\n)\n",
+		dep + "; X = \"\"\"\n\"\"\"\n",
+		dep + " \\\n\n",
+	} {
+		if got, _, err := AddBazelDep([]byte(in), "rules_cc", "0.1.1"); err == nil {
+			t.Errorf("AddBazelDep(%q) = %q, want an error", in, got)
+		}
+	}
 }
