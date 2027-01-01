@@ -1376,6 +1376,9 @@ func (e *Executor) opRemoveBazelDep(ctx *Context, op *RemoveBazelDepOp) ([]*File
 	return []*FileChange{change}, nil
 }
 
+// bazelrcMode is the mode of a new bazelrc; an existing file keeps its own.
+const bazelrcMode = 0o644
+
 // opRemoveFlag removes a flag from .bazelrc.
 func (e *Executor) opRemoveFlag(ctx *Context, op *RemoveFlagOp) ([]*FileChange, error) {
 	file := op.File
@@ -1450,7 +1453,7 @@ func (e *Executor) opReplaceFlag(ctx *Context, op *ReplaceFlagOp) ([]*FileChange
 		if err := ctx.TrackFile(filePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", filePath, err)
 		}
-		if err := os.WriteFile(filePath, newContent, 0o644); err != nil { //nolint:gosec // the recipe names the file, as before
+		if err := os.WriteFile(filePath, newContent, bazelrcMode); err != nil { //nolint:gosec // the recipe names the file, as before
 			return nil, err
 		}
 	}
@@ -1494,7 +1497,7 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 		if err := ctx.TrackFile(filePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", filePath, err)
 		}
-		if err := os.WriteFile(filePath, newContent, 0o644); err != nil { //nolint:gosec // the recipe names the file, as before
+		if err := os.WriteFile(filePath, newContent, bazelrcMode); err != nil { //nolint:gosec // the recipe names the file, as before
 			return nil, err
 		}
 	}
