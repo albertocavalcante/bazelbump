@@ -15,6 +15,7 @@ package starlark
 
 import (
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -523,6 +524,14 @@ type FileChange struct {
 
 	// Description explains what change was made.
 	Description string
+
+	// Created reports that the file did not exist before the change, so
+	// rolling back removes it.
+	Created bool
+
+	// Mode holds the permissions of a deleted file, so that rolling back can
+	// recreate it with them. Zero means unknown.
+	Mode os.FileMode
 
 	// Hunks contains line-level change information for diff display.
 	// Populated during execution for detailed diff output.

@@ -617,11 +617,10 @@ func (e *Executor) executeStep(ctx *Context, step Step) *StepResult {
 		}
 
 	case *EditStep:
-		var changes []*FileChange
-		changes, err = e.executeEdit(ctx, s)
+		// A failed step keeps the changes it made, so rollback can undo them.
+		result.Changes, err = e.executeEdit(ctx, s)
 		if err == nil {
-			result.Changes = changes
-			result.Description = fmt.Sprintf("Made %d changes", len(changes))
+			result.Description = fmt.Sprintf("Made %d changes", len(result.Changes))
 		}
 
 	case *VerifyStep:
@@ -839,10 +838,10 @@ func (e *Executor) executeEdit(ctx *Context, edit *EditStep) ([]*FileChange, err
 
 	for _, op := range edit.Operations {
 		opChanges, err := e.executeOperation(ctx, op)
+		changes = append(changes, opChanges...)
 		if err != nil {
 			return changes, err
 		}
-		changes = append(changes, opChanges...)
 	}
 
 	return changes, nil
@@ -1494,8 +1493,9 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 	filePath := filepath.Join(ctx.ProjectPath, file)
 
 	content, err := os.ReadFile(filePath)
+	created := os.IsNotExist(err)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if created {
 			content = []byte{}
 		} else {
 			return nil, err
@@ -1530,6 +1530,7 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 	change := &FileChange{
 		Path:        filePath,
 		OldContent:  content,
+		Created:     created,
 		NewContent:  []byte(newContent),
 		Description: fmt.Sprintf("Add flag %s to %s config", op.Flag, config),
 	}
@@ -1634,9 +1635,16 @@ func (e *Executor) opCopyFile(ctx *Context, op *CopyFileOp) ([]*FileChange, erro
 		return nil, fmt.Errorf("copy source %s: %w", op.Src, err)
 	}
 
+	old, err := os.ReadFile(dst)
+	created := os.IsNotExist(err)
+	if err != nil && !created {
+		return nil, fmt.Errorf("copy destination %s: %w", op.Dst, err)
+	}
+
 	change := &FileChange{
 		Path:        dst,
-		OldContent:  nil,
+		OldContent:  old,
+		Created:     created,
 		NewContent:  content,
 		Description: fmt.Sprintf("Copy %s to %s", op.Src, op.Dst),
 	}
@@ -1676,9 +1684,15 @@ func (e *Executor) opDeleteFile(ctx *Context, op *DeleteFileOp) ([]*FileChange, 
 			return changes, err
 		}
 
+		info, err := os.Stat(file)
+		if err != nil {
+			return changes, err
+		}
+
 		change := &FileChange{
 			Path:        file,
 			OldContent:  content,
+			Mode:        info.Mode().Perm(),
 			NewContent:  nil,
 			Description: fmt.Sprintf("Delete %s", filepath.Base(file)),
 		}
@@ -1965,26 +1979,29 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 	return nil
 }
 
+// restoredFileMode is used to recreate a file whose permissions are unknown.
+const restoredFileMode = 0o644
+
 // rollback reverts all changes made during execution.
 func (e *Executor) rollback(ctx *Context) error {
 	// Rollback in reverse order
 	for i := len(ctx.Changes) - 1; i >= 0; i-- {
 		change := ctx.Changes[i]
 
-		if change.OldContent == nil {
-			// File was created, delete it
+		if change.Created {
 			if err := os.Remove(change.Path); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("rollback delete %s: %w", change.Path, err)
 			}
-		} else if change.NewContent == nil {
-			// File was deleted, restore it
-			if err := os.WriteFile(change.Path, change.OldContent, 0644); err != nil {
-				return fmt.Errorf("rollback restore %s: %w", change.Path, err)
-			}
-		} else {
-			// File was modified, restore original
-			if err := os.WriteFile(change.Path, change.OldContent, 0644); err != nil {
-				return fmt.Errorf("rollback revert %s: %w", change.Path, err)
+			continue
+		}
+
+		// Restore a modified or deleted file.
+		if err := os.WriteFile(change.Path, change.OldContent, restoredFileMode); err != nil {
+			return fmt.Errorf("rollback restore %s: %w", change.Path, err)
+		}
+		if change.Mode != 0 {
+			if err := os.Chmod(change.Path, change.Mode); err != nil {
+				return fmt.Errorf("rollback restore mode of %s: %w", change.Path, err)
 			}
 		}
 	}
@@ -2064,10 +2081,10 @@ func (e *Executor) executeCustomEdit(ctx *Context, edit *EditStep) ([]*FileChang
 	var changes []*FileChange
 	for _, op := range ops {
 		opChanges, err := e.executeOperation(ctx, op)
+		changes = append(changes, opChanges...)
 		if err != nil {
 			return changes, err
 		}
-		changes = append(changes, opChanges...)
 	}
 
 	return changes, nil
