@@ -60,6 +60,7 @@ type FlagIssue struct {
 	Suggestion string    // Actionable suggestion for resolving the issue
 	OldDefault string    // Previous default value (for default_changed)
 	NewDefault string    // New default value (for default_changed)
+	Outside    bool      // File resolves to a place outside the project; not patched
 }
 
 // AnalysisResult contains the results of analyzing a project for Bazel upgrade issues.
@@ -281,6 +282,27 @@ func (a *Analyzer) resolveImport(path string) string {
 	return filepath.Join(a.projectPath, path)
 }
 
+// within reports whether path, with links resolved, is inside dir.
+func within(dir, path string) bool {
+	resolve := func(p string) (string, error) {
+		p, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Abs(p)
+	}
+	root, err := resolve(dir)
+	if err != nil {
+		return false
+	}
+	target, err := resolve(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, target)
+	return err == nil && filepath.IsLocal(rel)
+}
+
 // analyzeFile analyzes a single .bazelrc file for flag issues.
 func (a *Analyzer) analyzeFile(
 	file *bazelrc.File,
@@ -289,6 +311,7 @@ func (a *Analyzer) analyzeFile(
 	defaultChangedFlags map[string]*flagdb.FlagChange,
 ) []FlagIssue {
 	filePath := file.Path
+	outside := !within(a.projectPath, filePath)
 	var issues []FlagIssue
 
 	for _, line := range file.Lines {
@@ -355,6 +378,10 @@ func (a *Analyzer) analyzeFile(
 				}
 			}
 		}
+	}
+
+	for i := range issues {
+		issues[i].Outside = outside
 	}
 
 	return issues

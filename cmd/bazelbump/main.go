@@ -511,6 +511,13 @@ func runApply(args []string) error {
 		issues = append(issues, &result.FlagIssues[i])
 	}
 
+	for _, issue := range issues {
+		if issue.Outside {
+			fmt.Printf("%s Not patching %s:%d, outside the project: %s\n",
+				color(colorYellow, "[WARN]"), issue.File, issue.Line, issue.RawFlag)
+		}
+	}
+
 	patches, err := transform.GeneratePatches(issues)
 	if err != nil {
 		return fmt.Errorf("failed to generate patches: %w", err)

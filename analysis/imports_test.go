@@ -61,6 +61,39 @@ func TestAnalyzeContinuationsAndImports(t *testing.T) {
 	}
 }
 
+// An imported file outside the project is reported, and marked so that it is
+// not patched.
+func TestAnalyzeMarksFilesOutsideProject(t *testing.T) {
+	shared := filepath.Join(t.TempDir(), "shared.bazelrc")
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		shared:                         "build --old_flag\n",
+		filepath.Join(dir, ".bazelrc"): "build --old_flag\nimport " + filepath.ToSlash(shared) + "\n",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A link inside the project to a file outside it is outside too.
+	if err := os.Symlink(shared, filepath.Join(dir, "linked.bazelrc")); err != nil {
+		t.Log("no symlinks:", err)
+	}
+
+	result, err := New(WithProjectPath(dir), WithFromVersion("8.0.0"), WithToVersion("9.0.0"), WithFlagDB(testFlagDB(t))).Analyze()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.FlagIssues) != 2 {
+		t.Fatalf("issues = %+v", result.FlagIssues)
+	}
+	for _, issue := range result.FlagIssues {
+		inside := issue.File == filepath.Join(dir, ".bazelrc")
+		if issue.Outside == inside {
+			t.Errorf("%s: Outside = %v", issue.File, issue.Outside)
+		}
+	}
+}
+
 // testFlagDB is a database in which --old_flag is removed in Bazel 9.0.0.
 func testFlagDB(t *testing.T) *flagdb.DB {
 	t.Helper()

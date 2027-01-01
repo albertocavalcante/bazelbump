@@ -261,3 +261,16 @@ func TestEditExactFlag(t *testing.T) {
 		})
 	}
 }
+
+func TestGeneratePatchesLeavesOutsideFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.bazelrc")
+	if err := os.WriteFile(path, []byte("build --dead\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	patches, err := GeneratePatches([]*analysis.FlagIssue{
+		{FlagName: "dead", IssueType: analysis.FlagRemoved, File: path, Line: 1, Outside: true},
+	})
+	if err != nil || len(patches) != 0 {
+		t.Errorf("patches = %+v, err = %v, want none", patches, err)
+	}
+}

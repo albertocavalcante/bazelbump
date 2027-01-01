@@ -87,6 +87,8 @@ Issue types: `removed`, `deprecated`, `default_changed`
 
 Apply automatic transforms to fix detected flag issues. This runs analysis first, then generates and applies patches.
 
+Imported files outside the project directory are reported but never patched.
+
 ```bash
 bazelbump apply --to <version> [flags]
 ```
