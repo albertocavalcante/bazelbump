@@ -5,6 +5,8 @@ package bazelrc
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -81,5 +83,20 @@ func TestScan(t *testing.T) {
 				t.Errorf("got  %+v\nwant %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseJoinsContinuedLines(t *testing.T) {
+	file, err := Parse(strings.NewReader("build:ci \\\n  --a \\\n  --b=1 # c\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := file.Lines[0]
+	if len(file.Lines) != 1 || line.Command != "build" || line.Config != "ci" ||
+		!slices.Equal(line.Flags, []string{"--a", "--b=1"}) || !slices.Equal(line.FlagLines, []int{2, 3}) {
+		t.Errorf("lines = %+v", file.Lines)
+	}
+	if got := file.FindFlag("b"); len(got) != 1 || got[0].Line != 3 {
+		t.Errorf("FindFlag(b) = %+v, want line 3", got)
 	}
 }

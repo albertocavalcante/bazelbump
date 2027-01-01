@@ -20,7 +20,6 @@
 package bazelrc
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -34,15 +33,17 @@ type File struct {
 	Imports []Import
 }
 
-// Line represents a single line in a .bazelrc file.
+// Line is a line of a .bazelrc file as Bazel reads it: lines ending in a
+// backslash are joined to the next one.
 type Line struct {
-	Number  int      // 1-indexed line number
-	Raw     string   // Original line content
-	Command string   // Command (build, test, startup, common, always)
-	Config  string   // Config name (empty for default)
-	Flags   []string // Flag values
-	Comment string   // Trailing comment
-	IsEmpty bool     // Empty or whitespace-only line
+	Number    int      // 1-indexed line it starts on
+	Raw       string   // Original source, continuation lines included
+	Command   string   // Command (build, test, startup, common, always)
+	Config    string   // Config name (empty for default)
+	Flags     []string // Flag values
+	FlagLines []int    // 1-indexed line of each flag
+	Comment   string   // Trailing comment
+	IsEmpty   bool     // Empty or whitespace-only line
 }
 
 // Import represents an import directive.
@@ -77,14 +78,14 @@ func ParseFile(path string) (*File, error) {
 
 // Parse parses a .bazelrc file from an io.Reader.
 func Parse(r io.Reader) (*File, error) {
-	file := &File{}
-	scanner := bufio.NewScanner(r)
-	lineNum := 0
+	src, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
 
-	for scanner.Scan() {
-		lineNum++
-		raw := scanner.Text()
-		line := parseLine(lineNum, raw)
+	file := &File{}
+	for _, st := range Scan(src) {
+		line := newLine(src, st)
 		file.Lines = append(file.Lines, line)
 
 		// Extract imports
@@ -93,96 +94,31 @@ func Parse(r io.Reader) (*File, error) {
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-
 	return file, nil
 }
 
-// parseLine parses a single line of a .bazelrc file.
-func parseLine(num int, raw string) Line {
+// newLine converts a scanned statement to a Line.
+func newLine(src []byte, st Statement) Line {
 	line := Line{
-		Number: num,
-		Raw:    raw,
+		Number:  st.FirstLine,
+		Raw:     string(src[st.Start:st.End]),
+		Comment: st.Comment,
+		IsEmpty: len(st.Words) == 0,
 	}
-
-	// Trim and check for empty/comment
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		line.IsEmpty = true
-		return line
-	}
-	if strings.HasPrefix(trimmed, "#") {
-		line.IsEmpty = true
-		line.Comment = trimmed
+	if line.IsEmpty {
 		return line
 	}
 
-	// Extract trailing comment
-	content := trimmed
-	if idx := strings.Index(trimmed, " #"); idx != -1 {
-		content = strings.TrimSpace(trimmed[:idx])
-		line.Comment = trimmed[idx+1:]
-	}
+	// First word is command[:config]
+	line.Command, line.Config, _ = strings.Cut(st.Words[0].Value, ":")
 
-	// Tokenize (simplified - doesn't handle all shell quoting)
-	tokens := tokenize(content)
-	if len(tokens) == 0 {
-		line.IsEmpty = true
-		return line
-	}
-
-	// First token is command[:config]
-	cmdConfig := tokens[0]
-	if idx := strings.Index(cmdConfig, ":"); idx != -1 {
-		line.Command = cmdConfig[:idx]
-		line.Config = cmdConfig[idx+1:]
-	} else {
-		line.Command = cmdConfig
-	}
-
-	// Remaining tokens are flags
-	if len(tokens) > 1 {
-		line.Flags = tokens[1:]
+	// Remaining words are flags
+	for _, word := range st.Words[1:] {
+		line.Flags = append(line.Flags, word.Value)
+		line.FlagLines = append(line.FlagLines, word.Line)
 	}
 
 	return line
-}
-
-// tokenize splits a line into tokens, respecting quotes.
-func tokenize(s string) []string {
-	var tokens []string
-	var current strings.Builder
-	inQuote := false
-	quoteChar := rune(0)
-
-	for _, r := range s {
-		switch {
-		case inQuote:
-			if r == quoteChar {
-				inQuote = false
-			} else {
-				current.WriteRune(r)
-			}
-		case r == '"' || r == '\'':
-			inQuote = true
-			quoteChar = r
-		case r == ' ' || r == '\t':
-			if current.Len() > 0 {
-				tokens = append(tokens, current.String())
-				current.Reset()
-			}
-		default:
-			current.WriteRune(r)
-		}
-	}
-
-	if current.Len() > 0 {
-		tokens = append(tokens, current.String())
-	}
-
-	return tokens
 }
 
 // extractImport extracts an Import from a line if applicable.
@@ -375,11 +311,11 @@ func (f *File) FindFlag(name string) []FlagOccurrence {
 	var occurrences []FlagOccurrence
 
 	for _, line := range f.Lines {
-		for _, flag := range line.Flags {
+		for i, flag := range line.Flags {
 			flagName := extractFlagName(flag)
 			if flagName == name {
 				occurrences = append(occurrences, FlagOccurrence{
-					Line:    line.Number,
+					Line:    line.FlagLines[i],
 					Command: line.Command,
 					Config:  line.Config,
 					Flag:    flag,
