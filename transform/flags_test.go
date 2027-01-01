@@ -22,6 +22,8 @@ func TestRemoveFlag(t *testing.T) {
 			"build:ci --old_flag\ntest:ci --old_flag\n", "test:ci --old_flag\n",
 		},
 		{"one setting", "--d=a", "", "build --d=a --d=b\n", "build --d=b\n"},
+		{"two words", "--copt -O2", "", "build --copt -O2 --copt -g\n", "build --copt -g\n"},
+		{"unlisted command", "x", "query", "query --x --y\nbuild --x\n", "query --y\nbuild --x\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,6 +42,11 @@ func TestReplaceFlag(t *testing.T) {
 		},
 		{"one setting", "--d=a", "--d=c", "build --d=a --d=ab\n", "build --d=c --d=ab\n"},
 		{"empty removes", "foo", "", "build --foo --x\n", "build --x\n"},
+		{"to a negated name", "--foo", "--nobar", "build --foo --nofoo\n", "build --nobar --bar\n"},
+		{"to a value", "--foo", "--bar=baz", "build --foo --foo=1 --nofoo\n", "build --bar=baz --bar=baz --nofoo\n"},
+		{"short flag", "-c opt", "-c dbg", "build -c opt -c optimize\n", "build -c dbg -c optimize\n"},
+		{"trailing equals", "--foo=", "--bar=", "build --foo=1\n", "build --bar=1\n"},
+		{"every equal setting", "--d=a", "--d=c", "build --d=a --d=a\n", "build --d=c --d=c\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,6 +67,7 @@ func TestEnsureFlag(t *testing.T) {
 		{"already set", "", "build --jobs=8\n", "build --jobs=8\n"},
 		{"set by common", "", "common --jobs=8\n", "common --jobs=8\n"},
 		{"other config", "", "build:ci --jobs=8\n", "build:ci --jobs=8\nbuild --jobs=4\n"},
+		{"query is a command", "query", "build --jobs=8\n", "build --jobs=8\nquery --jobs=4\n"},
 		{"config name", "ci", "build --jobs=8\r\n", "build --jobs=8\r\nbuild:ci --jobs=4\r\n"},
 		{"after a dangling backslash", "", "build --x \\", "build --x \\\n\nbuild --jobs=4\n"},
 	}
@@ -70,5 +78,15 @@ func TestEnsureFlag(t *testing.T) {
 				t.Errorf("added = %v, got  %q\nwant %q", added, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestEnsureFlagWithValueInName(t *testing.T) {
+	once, _, added := EnsureFlag([]byte("build --copt=-g\n"), "copt=-O2", "", "")
+	if want := "build --copt=-g\nbuild --copt=-O2\n"; !added || string(once) != want {
+		t.Fatalf("added = %v, got %q", added, once)
+	}
+	if twice, _, added := EnsureFlag(once, "--copt=-O2", "", ""); added {
+		t.Errorf("added again: %q", twice)
 	}
 }

@@ -93,7 +93,18 @@ func removeFlagWhere(content []byte, flag string, accept func(command string) bo
 			return "", false
 		}
 		removed := make(map[int]bool)
+		literal := literalWords(flag)
 		for i := 1; i < len(st.Words); i++ {
+			if literal != nil {
+				if wordsAt(st.Words, i, literal) {
+					for range literal {
+						removed[i] = true
+						i++
+					}
+					i--
+				}
+				continue
+			}
 			if name, value, ok := strings.Cut(flag, "="); ok {
 				// A flag given with a value names only that setting.
 				if st.Words[i].Value == "--"+name+"="+value {
@@ -124,16 +135,26 @@ func replaceFlag(content []byte, oldName, newName string) []byte {
 		last := st.Start
 		for _, w := range st.Words[min(1, len(st.Words)):] {
 			match, negated, _ := matchFlag(w.Value, oldName)
-			if !match {
+			hasOwnValue := strings.Contains(newName, "=")
+			// "--noname" cannot take the value of the new flag.
+			if !match || (negated && hasOwnValue) {
 				continue
 			}
-			prefix := "--"
+			prefix, replacement := "--", "--"+newName
 			if negated {
-				prefix = "--no"
+				prefix, replacement = "--no", "--no"+newName
+				// The opposite of "--noother" is "--other".
+				if positive, ok := strings.CutPrefix(newName, "no"); ok {
+					replacement = "--" + positive
+				}
 			}
 			raw := string(content[w.Start:w.End])
 			text.Write(content[last:w.Start])
-			text.WriteString(strings.Replace(raw, prefix+oldName, prefix+newName, 1))
+			if hasOwnValue {
+				text.WriteString(replacement)
+			} else {
+				text.WriteString(strings.Replace(raw, prefix+oldName, replacement, 1))
+			}
 			last = w.End
 		}
 		if last == st.Start {

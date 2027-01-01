@@ -390,6 +390,8 @@ func isCommand(s string) bool {
 		"info", "print_action", "config", "cquery", "aquery",
 		"coverage", "fetch", "vendor", "common", "always",
 		"startup", "import", "try-import", "try-import-if-bazel-version",
+		"analyze-profile", "canonicalize-flags", "dump", "help", "license",
+		"mod", "query", "shutdown", "sync", "version",
 	}
 
 	for _, c := range commands {

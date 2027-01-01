@@ -10,12 +10,62 @@ import (
 	"github.com/albertocavalcante/bazelbump/bazelrc"
 )
 
+// literalWords returns the words of a flag written as Bazel reads it, such as
+// "-c opt" or "--copt -O2", or nil for a flag name.
+func literalWords(flag string) []string {
+	words := strings.Fields(flag)
+	short := strings.HasPrefix(flag, "-") && !strings.HasPrefix(flag, "--")
+	if len(words) > 1 || short {
+		return words
+	}
+	return nil
+}
+
+// wordsAt reports whether the words at i of the statement are exactly want.
+func wordsAt(words []bazelrc.Word, i int, want []string) bool {
+	if len(want) == 0 || i+len(want) > len(words) {
+		return false
+	}
+	for j, value := range want {
+		if words[i+j].Value != value {
+			return false
+		}
+	}
+	return true
+}
+
+// replaceWords writes text over each run of words equal to want.
+func replaceWords(content []byte, want []string, text string) []byte {
+	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
+		var out strings.Builder
+		last := st.Start
+		for i := 1; i < len(st.Words); i++ {
+			if !wordsAt(st.Words, i, want) {
+				continue
+			}
+			out.Write(content[last:st.Words[i].Start])
+			out.WriteString(text)
+			i += len(want) - 1
+			last = st.Words[i].End
+		}
+		if last == st.Start {
+			return "", false
+		}
+		out.Write(content[last:st.End])
+		return out.String(), true
+	})
+}
+
 // RemoveFlag removes --flag, --noflag and their values. A config limits it to
 // the lines of that config: "ci" matches "build:ci" and "test:ci", while
-// "build:ci" or "build" match only that command. Dashes before flag are
-// optional, and "name=value" removes only that setting.
+// "build:ci" or "build" match only that command. Dashes before a name are
+// optional, "name=value" removes only that setting, and words such as "-c opt"
+// are removed where they appear exactly.
 func RemoveFlag(content []byte, flag, config string) []byte {
-	return removeFlagWhere(content, strings.TrimPrefix(flag, "--"), func(command string) bool {
+	if literalWords(flag) == nil {
+		flag = strings.TrimSuffix(strings.TrimPrefix(flag, "--"), "=")
+	}
+	return removeFlagWhere(content, flag, func(command string) bool {
 		switch {
 		case config == "":
 			return true
@@ -28,25 +78,25 @@ func RemoveFlag(content []byte, flag, config string) []byte {
 }
 
 // ReplaceFlag renames a flag on every line, keeping its value. An empty newFlag
-// removes it. With "name=value" only that setting is replaced, as a whole.
+// removes it. With "name=value", or words such as "-c opt", only that exact
+// setting is replaced, by newFlag as given. A new flag with its own value
+// replaces the old one and its value, and leaves "--noname" alone.
 func ReplaceFlag(content []byte, oldFlag, newFlag string) []byte {
-	oldName := strings.TrimPrefix(oldFlag, "--")
-	newName := strings.TrimPrefix(newFlag, "--")
-	switch {
-	case newName == "":
-		return RemoveFlag(content, oldName, "")
-	case !strings.Contains(oldName, "="):
-		return replaceFlag(content, oldName, newName)
+	if newFlag == "" {
+		return RemoveFlag(content, oldFlag, "")
 	}
-	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
-		for i := len(st.Words) - 1; i > 0; i-- {
-			if w := st.Words[i]; w.Value == "--"+oldName {
-				text := string(content[st.Start:w.Start]) + "--" + newName + string(content[w.End:st.End])
-				return text, true
-			}
+	if words := literalWords(oldFlag); words != nil {
+		return replaceWords(content, words, newFlag)
+	}
+	oldName := strings.TrimSuffix(strings.TrimPrefix(oldFlag, "--"), "=")
+	newName := strings.TrimSuffix(strings.TrimPrefix(newFlag, "--"), "=")
+	if strings.Contains(oldName, "=") {
+		if literalWords(newFlag) == nil {
+			newFlag = "--" + newName
 		}
-		return "", false
-	})
+		return replaceWords(content, []string{"--" + oldName}, newFlag)
+	}
+	return replaceFlag(content, oldName, newName)
 }
 
 // EnsureFlag adds "command --flag[=value]" unless the flag is already set for
@@ -68,14 +118,20 @@ func EnsureFlag(content []byte, flag, value, config string) (out []byte, command
 	if hasSection {
 		applies = []string{command, "common:" + section, "always:" + section}
 	}
+	isSet := func(word string) bool {
+		// "name=value" asks for that setting; a repeatable flag has many.
+		if strings.Contains(name, "=") {
+			return word == "--"+name
+		}
+		match, _, _ := matchFlag(word, name)
+		return match
+	}
 	for _, st := range bazelrc.Scan(content) {
 		if len(st.Words) == 0 || !slices.Contains(applies, st.Words[0].Value) {
 			continue
 		}
-		for _, w := range st.Words[1:] {
-			if match, _, _ := matchFlag(w.Value, name); match {
-				return content, command, false
-			}
+		if slices.ContainsFunc(st.Words[1:], func(w bazelrc.Word) bool { return isSet(w.Value) }) {
+			return content, command, false
 		}
 	}
 
