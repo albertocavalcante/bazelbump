@@ -47,6 +47,18 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 			want:   reason + "# build --legacy # why\n",
 		},
 		{
+			name:   "first line of a continued statement",
+			in:     "build --legacy \\\n  --jobs=4\ntest --x\n",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build --legacy\nbuild \\\n  --jobs=4\ntest --x\n",
+		},
+		{
+			name:   "continued statement with nothing else left",
+			in:     "build \\\n  --legacy\ntest --x\n",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build \\\n#   --legacy\ntest --x\n",
+		},
+		{
 			name:   "longer name untouched",
 			in:     "build --legacy_mode --jobs=4\n",
 			issues: []*analysis.FlagIssue{deprecated("legacy")},
