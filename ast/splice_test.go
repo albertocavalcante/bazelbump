@@ -152,6 +152,12 @@ func TestFormatChangesOnlyLoads(t *testing.T) {
 			want:   "x = 1\n",
 		},
 		{
+			name:   "load ending a shared line removed",
+			in:     "x = 1; load(\"m\", \"a\")\ndef f():\n    pass\n",
+			change: remove("a"),
+			want:   "x = 1; \ndef f():\n    pass\n",
+		},
+		{
 			name:   "statement sharing a line with the docstring",
 			in:     "\"\"\"Doc\nmore\n\"\"\"; cc_library()\n",
 			change: ensure("cc_library"),

@@ -166,7 +166,8 @@ func (f *File) removeStmt(load *bzl.LoadStmt) textEdit {
 		to = f.lineEnd(to) - len(rest)
 	}
 	rest = bytes.TrimSpace(rest)
-	if len(rest) == 0 || rest[0] == '#' {
+	// The newline goes too, unless other code comes before on this line.
+	if from == f.lineStart(from) && (len(rest) == 0 || rest[0] == '#') {
 		to = min(f.lineEnd(to)+1, len(f.src))
 	}
 	return textEdit{from, to, ""}
