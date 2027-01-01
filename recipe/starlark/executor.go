@@ -1284,6 +1284,10 @@ func (e *Executor) opEnsureBazelDep(ctx *Context, op *EnsureBazelDepOp) ([]*File
 	return []*FileChange{change}, nil
 }
 
+func warnNoBazelDep(name string) {
+	fmt.Fprintf(os.Stderr, "warning: no bazel_dep named %q in MODULE.bazel\n", name)
+}
+
 // opUpdateBazelDep updates an existing bazel_dep in MODULE.bazel.
 func (e *Executor) opUpdateBazelDep(ctx *Context, op *UpdateBazelDepOp) ([]*FileChange, error) {
 	modulePath := filepath.Join(ctx.ProjectPath, "MODULE.bazel")
@@ -1296,19 +1300,21 @@ func (e *Executor) opUpdateBazelDep(ctx *Context, op *UpdateBazelDepOp) ([]*File
 		return nil, err
 	}
 
-	// Find and update the dep version
-	pattern := fmt.Sprintf(`(bazel_dep\s*\(\s*name\s*=\s*"%s"\s*,\s*version\s*=\s*")[^"]*"`, regexp.QuoteMeta(op.Name))
-	re := regexp.MustCompile(pattern)
-	newContentStr := re.ReplaceAllString(string(content), fmt.Sprintf(`${1}%s"`, op.Version))
-
-	if newContentStr == string(content) {
+	newContent, found, err := ast.UpdateBazelDep(content, op.Name, op.Version)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		warnNoBazelDep(op.Name)
+	}
+	if bytes.Equal(newContent, content) {
 		return nil, nil // No change
 	}
 
 	change := &FileChange{
 		Path:        modulePath,
 		OldContent:  content,
-		NewContent:  []byte(newContentStr),
+		NewContent:  newContent,
 		Description: fmt.Sprintf("Update bazel_dep %s to version %s", op.Name, op.Version),
 	}
 	change.PopulateHunks()
@@ -1317,7 +1323,7 @@ func (e *Executor) opUpdateBazelDep(ctx *Context, op *UpdateBazelDepOp) ([]*File
 		if err := ctx.TrackFile(modulePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", modulePath, err)
 		}
-		if err := os.WriteFile(modulePath, []byte(newContentStr), 0644); err != nil {
+		if err := os.WriteFile(modulePath, newContent, 0644); err != nil {
 			return nil, err
 		}
 	}
@@ -1337,23 +1343,14 @@ func (e *Executor) opRemoveBazelDep(ctx *Context, op *RemoveBazelDepOp) ([]*File
 		return nil, err
 	}
 
-	lines := strings.Split(string(content), "\n")
-	var newLines []string
-	changed := false
-
-	for _, line := range lines {
-		if strings.Contains(line, "bazel_dep(") && strings.Contains(line, fmt.Sprintf(`name = "%s"`, op.Name)) {
-			changed = true
-			continue
-		}
-		newLines = append(newLines, line)
+	newContent, found, err := ast.RemoveBazelDep(content, op.Name)
+	if err != nil {
+		return nil, err
 	}
-
-	if !changed {
+	if !found {
+		warnNoBazelDep(op.Name)
 		return nil, nil
 	}
-
-	newContent := []byte(strings.Join(newLines, "\n"))
 
 	change := &FileChange{
 		Path:        modulePath,

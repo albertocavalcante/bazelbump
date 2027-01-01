@@ -95,3 +95,101 @@ func AddBazelDep(src []byte, name, version string) (out []byte, added bool, err 
 	}
 	return out, true, nil
 }
+
+// UpdateBazelDep sets the version of the bazel_dep with the given name. It
+// reports false if there is no such dep.
+func UpdateBazelDep(src []byte, name, version string) (out []byte, found bool, err error) {
+	deps, err := bazelDeps(src)
+	if err != nil {
+		return nil, false, err
+	}
+	i := slices.IndexFunc(deps, func(d bazelDep) bool { return d.name == name })
+	if i < 0 {
+		return src, false, nil
+	}
+
+	call := deps[i].call
+	quoted := strconv.Quote(version)
+	if old := stringArg(call, "version", 1); old != nil {
+		if old.Value == version {
+			return src, true, nil
+		}
+		start, end := old.Span()
+		return slices.Concat(src[:start.Byte], []byte(quoted), src[end.Byte:]), true, nil
+	}
+	if hasArg(call, "version", 1) {
+		return nil, true, fmt.Errorf("cannot update bazel_dep %q: its version is not a string", name)
+	}
+	// Without a version, add one after the name, which is the first argument
+	// or a keyword.
+	_, end := stringArg(call, "name", 0).Span()
+	add := []byte(", version = " + quoted)
+	return slices.Concat(src[:end.Byte], add, src[end.Byte:]), true, nil
+}
+
+// hasArg reports whether the call passes the parameter in any form.
+func hasArg(call *bzl.CallExpr, name string, position int) bool {
+	for i, arg := range call.List {
+		if assign, ok := arg.(*bzl.AssignExpr); ok {
+			if lhs, ok := assign.LHS.(*bzl.Ident); ok && lhs.Name == name {
+				return true
+			}
+		} else if i == position {
+			return true
+		}
+	}
+	return false
+}
+
+// RemoveBazelDep removes every bazel_dep with the given name, with the lines
+// it occupies. Comments above it stay. It reports false if there is none.
+func RemoveBazelDep(src []byte, name string) (out []byte, found bool, err error) {
+	deps, err := bazelDeps(src)
+	if err != nil {
+		return nil, false, err
+	}
+	out = src
+	left := len(deps)
+	// Backwards, so that earlier positions stay valid.
+	for _, dep := range slices.Backward(deps) {
+		if dep.name != name {
+			continue
+		}
+		start, end := dep.call.Span()
+		from, to := callLines(out, start.Byte, end.Byte)
+		out = slices.Concat(out[:from], out[to:])
+		left--
+		found = true
+	}
+	if !found {
+		return src, false, nil
+	}
+
+	// Code sharing a line with the call can be left broken, so check.
+	after, err := bazelDeps(out)
+	if err != nil || len(after) != left {
+		return nil, false, fmt.Errorf("cannot remove bazel_dep %q: put each bazel_dep on its own lines", name)
+	}
+	return out, true, nil
+}
+
+// callLines widens the range of a top-level call to the whole lines it has to
+// itself, or to the ";" that ends it.
+func callLines(src []byte, from, to int) (start, end int) {
+	lineStart := bytes.LastIndexByte(src[:from], '\n') + 1
+	lineEnd := len(src)
+	if i := bytes.IndexByte(src[to:], '\n'); i >= 0 {
+		lineEnd = to + i + 1
+	}
+	rest := bytes.TrimLeft(src[to:lineEnd], " \t")
+	if len(rest) > 0 && rest[0] == ';' {
+		rest = bytes.TrimLeft(rest[1:], " \t")
+		to = lineEnd - len(rest)
+	}
+	if len(bytes.TrimSpace(src[lineStart:from])) == 0 {
+		if tail := bytes.TrimSpace(rest); len(tail) == 0 || tail[0] == '#' {
+			return lineStart, lineEnd
+		}
+	}
+	return from, to
+}
