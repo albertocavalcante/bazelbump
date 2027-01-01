@@ -39,9 +39,6 @@ import (
 	"github.com/albertocavalcante/bazelbump/bazelrc"
 )
 
-// Pre-compiled regex patterns for performance.
-var whitespacePattern = regexp.MustCompile(`\s+`)
-
 // Transform defines the interface for flag transformations.
 type Transform interface {
 	// Name returns a short identifier for the transform.
@@ -83,106 +80,9 @@ func (t *RemoveFlagTransform) CanApply(issue *analysis.FlagIssue) bool {
 	return issue.IssueType == analysis.FlagRemoved && issue.FlagName == t.FlagName
 }
 
-// Apply removes the flag from the content.
+// Apply removes the flag and its value. A line left with no flag is dropped.
 func (t *RemoveFlagTransform) Apply(content []byte) ([]byte, error) {
-	lines := strings.Split(string(content), "\n")
-	var result []string
-
-	for _, line := range lines {
-		newLine := t.removeFlagFromLine(line)
-		if newLine != "" || !t.lineContainsOnlyFlag(line) {
-			result = append(result, newLine)
-		}
-		// If line contained only the flag, we skip it entirely
-	}
-
-	return []byte(strings.Join(result, "\n")), nil
-}
-
-// removeFlagFromLine removes the flag from a single line.
-// If the flag is the only content, returns empty string.
-// If there are other flags, returns the line without this flag.
-func (t *RemoveFlagTransform) removeFlagFromLine(line string) string {
-	trimmed := strings.TrimSpace(line)
-
-	// Skip empty lines and comments
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return line
-	}
-
-	// Build patterns to match the flag
-	patterns := t.buildFlagPatterns()
-
-	found := false
-	result := line
-	for _, pattern := range patterns {
-		if pattern.MatchString(result) {
-			found = true
-			result = pattern.ReplaceAllString(result, "")
-		}
-	}
-
-	if !found {
-		return line
-	}
-
-	// Clean up extra whitespace
-	result = whitespacePattern.ReplaceAllString(result, " ")
-	result = strings.TrimSpace(result)
-
-	// If line is now just a command (e.g., "build"), it's effectively empty
-	parts := strings.Fields(result)
-	if len(parts) <= 1 {
-		// Check if it's just a command or command:config
-		if len(parts) == 1 && isCommand(parts[0]) {
-			return ""
-		}
-	}
-
-	return result
-}
-
-// lineContainsOnlyFlag checks if removing the flag would leave an empty line.
-func (t *RemoveFlagTransform) lineContainsOnlyFlag(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return false
-	}
-
-	// After removing flag, check if only command remains
-	result := t.removeFlagFromLine(line)
-	result = strings.TrimSpace(result)
-
-	if result == "" {
-		return true
-	}
-
-	// Check if only a command remains
-	parts := strings.Fields(result)
-	return len(parts) == 1 && isCommand(parts[0])
-}
-
-// buildFlagPatterns builds regex patterns to match the flag.
-func (t *RemoveFlagTransform) buildFlagPatterns() []*regexp.Regexp {
-	// Escape special regex characters in flag name
-	escaped := regexp.QuoteMeta(t.FlagName)
-
-	patterns := []string{
-		// --flag=value
-		`--` + escaped + `=[^\s]*`,
-		// --flag value (careful not to eat next flag)
-		`--` + escaped + `(?:\s+[^-][^\s]*)?`,
-		// --noflag
-		`--no` + escaped + `\b`,
-		// --flag (boolean)
-		`--` + escaped + `\b`,
-	}
-
-	var compiled []*regexp.Regexp
-	for _, p := range patterns {
-		compiled = append(compiled, regexp.MustCompile(p))
-	}
-	return compiled
+	return removeFlag(content, t.FlagName), nil
 }
 
 // CommentFlagTransform comments out a flag with an explanation.
@@ -239,37 +139,7 @@ func (t *ReplaceFlagTransform) CanApply(issue *analysis.FlagIssue) bool {
 
 // Apply replaces the old flag with the new flag.
 func (t *ReplaceFlagTransform) Apply(content []byte) ([]byte, error) {
-	oldEscaped := regexp.QuoteMeta(t.OldFlag)
-	newFlag := t.NewFlag
-
-	// Build replacement patterns
-	replacements := []struct {
-		pattern     *regexp.Regexp
-		replacement string
-	}{
-		// --old_flag=value -> --new_flag=value
-		{
-			pattern:     regexp.MustCompile(`--` + oldEscaped + `=`),
-			replacement: "--" + newFlag + "=",
-		},
-		// --noold_flag -> --nonew_flag
-		{
-			pattern:     regexp.MustCompile(`--no` + oldEscaped + `\b`),
-			replacement: "--no" + newFlag,
-		},
-		// --old_flag -> --new_flag (standalone)
-		{
-			pattern:     regexp.MustCompile(`--` + oldEscaped + `\b`),
-			replacement: "--" + newFlag,
-		},
-	}
-
-	result := string(content)
-	for _, r := range replacements {
-		result = r.pattern.ReplaceAllString(result, r.replacement)
-	}
-
-	return []byte(result), nil
+	return replaceFlag(content, t.OldFlag, t.NewFlag), nil
 }
 
 // GeneratePatches generates patches for the given issues.
@@ -317,8 +187,7 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 			var newText string
 			var transformNames []string
 			var comments []*CommentFlagTransform
-			edited := slices.Clone(lines[lineNum-1 : last])
-			dropped := make([]bool, len(edited))
+			newText = oldText
 
 			for _, issue := range lineIssues {
 				transform := selectTransform(issue)
@@ -332,22 +201,12 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 					continue
 				}
 
-				// Other transforms see only the line of their issue.
-				n := issue.Line - lineNum
-				result, err := transform.Apply([]byte(edited[n]))
+				result, err := transform.Apply([]byte(newText))
 				if err != nil {
 					return nil, fmt.Errorf("apply %s to %s:%d: %w", transform.Name(), filePath, issue.Line, err)
 				}
-				edited[n], _, _ = strings.Cut(string(result), "\n")
-				dropped[n] = edited[n] == ""
+				newText = string(result)
 			}
-
-			for n := len(edited) - 1; n >= 0; n-- {
-				if dropped[n] {
-					edited = slices.Delete(edited, n, n+1)
-				}
-			}
-			newText = strings.Join(edited, "\n")
 
 			// Comments go last: they add lines that other transforms must not see.
 			if len(comments) > 0 {
