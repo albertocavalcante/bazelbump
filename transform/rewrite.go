@@ -4,27 +4,136 @@
 package transform
 
 import (
+	"bytes"
 	"strings"
 
 	"github.com/albertocavalcante/bazelbump/bazelrc"
 )
 
-// commentFlags moves each flag named by a transform into a comment line of its
-// own, above its statement, and leaves the other flags active.
-func commentFlags(content []byte, transforms []*CommentFlagTransform) []byte {
+// rewriteStatements replaces each statement for which rewrite returns true.
+// An empty replacement drops the statement's lines.
+func rewriteStatements(content []byte, rewrite func(bazelrc.Statement) (string, bool)) []byte {
 	var out strings.Builder
 	last := 0
 	for _, st := range bazelrc.Scan(content) {
-		text, ok := commentStatement(content, st, transforms)
+		text, ok := rewrite(st)
 		if !ok {
 			continue
 		}
 		out.Write(content[last:st.Start])
 		out.WriteString(text)
 		last = st.End
+		if text == "" {
+			if i := bytes.IndexByte(content[last:], '\n'); i >= 0 {
+				last += i + 1
+			} else {
+				last = len(content)
+			}
+		}
 	}
 	out.Write(content[last:])
 	return []byte(out.String())
+}
+
+// matchFlag reports whether word sets the flag, whether it is the negated
+// "--noname" form, and whether it carries its value after "=".
+func matchFlag(word, flag string) (match, negated, hasValue bool) {
+	name, _, hasValue := strings.Cut(word, "=")
+	negated = name == "--no"+flag
+	return negated || name == "--"+flag, negated, hasValue
+}
+
+// flagWords returns the indexes of the words at i that make up the flag, or
+// none if the word at i is not it. "--name value" takes two words.
+func flagWords(words []bazelrc.Word, i int, flag string) []int {
+	match, negated, hasValue := matchFlag(words[i].Value, flag)
+	if !match {
+		return nil
+	}
+	if !hasValue && !negated && i+1 < len(words) && !strings.HasPrefix(words[i+1].Value, "-") {
+		return []int{i, i + 1}
+	}
+	return []int{i}
+}
+
+// withoutWords returns the statement's text without the removed words, keeping
+// each remaining word together with the space before it.
+func withoutWords(src []byte, st bazelrc.Statement, removed map[int]bool) string {
+	var kept strings.Builder
+	last := st.Start
+	for i, w := range st.Words {
+		if !removed[i] {
+			kept.Write(src[last:w.End])
+		}
+		last = w.End
+	}
+	// A word that ended before a removed one now ends the line. There a
+	// backslash would take in the next line and a space would be stripped.
+	lastKept := len(st.Words) - 1
+	for removed[lastKept] {
+		lastKept--
+	}
+	if lastKept < len(st.Words)-1 && strings.ContainsRune("\\ \t\r\v\f", rune(src[st.Words[lastKept].End-1])) {
+		kept.WriteString(" #")
+	}
+	kept.Write(src[last:st.End])
+	return kept.String()
+}
+
+// removeFlag removes the flag and its value from every statement.
+func removeFlag(content []byte, flag string) []byte {
+	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
+		removed := make(map[int]bool)
+		for i := 1; i < len(st.Words); i++ {
+			for _, j := range flagWords(st.Words, i, flag) {
+				removed[j] = true
+				i = j
+			}
+		}
+		switch len(removed) {
+		case 0:
+			return "", false
+		case len(st.Words) - 1:
+			// Only the command is left; a comment is still worth keeping.
+			return closed(st.Comment), true
+		}
+		return withoutWords(content, st, removed), true
+	})
+}
+
+// replaceFlag renames the flag, keeping its value and the way it is written.
+func replaceFlag(content []byte, oldName, newName string) []byte {
+	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
+		var text strings.Builder
+		last := st.Start
+		for _, w := range st.Words[min(1, len(st.Words)):] {
+			match, negated, _ := matchFlag(w.Value, oldName)
+			if !match {
+				continue
+			}
+			prefix := "--"
+			if negated {
+				prefix = "--no"
+			}
+			raw := string(content[w.Start:w.End])
+			text.Write(content[last:w.Start])
+			text.WriteString(strings.Replace(raw, prefix+oldName, prefix+newName, 1))
+			last = w.End
+		}
+		if last == st.Start {
+			return "", false
+		}
+		text.Write(content[last:st.End])
+		return text.String(), true
+	})
+}
+
+// commentFlags moves each flag named by a transform into a comment line of its
+// own, above its statement, and leaves the other flags active.
+func commentFlags(content []byte, transforms []*CommentFlagTransform) []byte {
+	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
+		return commentStatement(content, st, transforms)
+	})
 }
 
 // commentStatement returns the text replacing the statement, or false if none
@@ -40,8 +149,8 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 	removed := make(map[int]bool)
 	for i := 1; i < len(st.Words); i++ {
 		for _, t := range transforms {
-			name, _, hasValue := strings.Cut(st.Words[i].Value, "=")
-			if name != "--"+t.FlagName && name != "--no"+t.FlagName {
+			words := flagWords(st.Words, i, t.FlagName)
+			if words == nil {
 				continue
 			}
 			// The reason may hold Bazel's own text; keep it on one line.
@@ -49,14 +158,11 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 			if reason == "" {
 				reason = "deprecated"
 			}
-			comment := "# " + raw(0) + " " + raw(i)
-			removed[i] = true
-			// "--name value" takes the next word with it. A value starting
-			// with "-" cannot be told from a flag without the flag's type.
-			if !hasValue && name == "--"+t.FlagName && i+1 < len(st.Words) && !strings.HasPrefix(st.Words[i+1].Value, "-") {
-				i++
-				comment += " " + raw(i)
-				removed[i] = true
+			comment := "# " + raw(0)
+			for _, j := range words {
+				comment += " " + raw(j)
+				removed[j] = true
+				i = j
 			}
 			reasons = append(reasons, closed("# DEPRECATED: "+reason))
 			comments = append(comments, closed("# DEPRECATED: "+reason), closed(comment))
@@ -80,26 +186,7 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 		return strings.Join(reasons, eol), true
 	}
 
-	// Keep each remaining word together with the space before it.
-	var kept strings.Builder
-	last := st.Start
-	for i, w := range st.Words {
-		if !removed[i] {
-			kept.Write(src[last:w.End])
-		}
-		last = w.End
-	}
-	// A word that ended before a removed one now ends the line. There a
-	// backslash would take in the next line and a space would be stripped.
-	lastKept := len(st.Words) - 1
-	for removed[lastKept] {
-		lastKept--
-	}
-	if lastKept < len(st.Words)-1 && strings.ContainsRune("\\ \t\r\v\f", rune(src[st.Words[lastKept].End-1])) {
-		kept.WriteString(" #")
-	}
-	kept.Write(src[last:st.End])
-	return strings.Join(append(comments, kept.String()), eol), true
+	return strings.Join(append(comments, withoutWords(src, st, removed)), eol), true
 }
 
 // closed keeps a comment line from continuing onto the next one: Bazel joins

@@ -116,6 +116,18 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 			want:   reason + "# build --legacy\nbuild --a=x\\  #\n",
 		},
 		{
+			name:   "removed flag repeated on continued lines",
+			in:     "build --dead=a \\\n  --dead=b\ntest --y\n",
+			issues: []*analysis.FlagIssue{removed},
+			want:   "test --y\n",
+		},
+		{
+			name:   "removal leaving a value that ends in backslashes",
+			in:     "build --a=c\\\\ --dead\ntest --y\n",
+			issues: []*analysis.FlagIssue{removed},
+			want:   "build --a=c\\\\ #\ntest --y\n",
+		},
+		{
 			name:   "longer name untouched",
 			in:     "build --legacy_mode --jobs=4\n",
 			issues: []*analysis.FlagIssue{deprecated("legacy")},
@@ -149,7 +161,7 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 	}
 }
 
-// Whatever the input, commenting a flag out leaves the other words as Bazel
+// Whatever the input, commenting out or removing a flag leaves the other words as Bazel
 // read them, and no word reaches past its statement.
 func FuzzCommentFlags(f *testing.F) {
 	for _, seed := range []string{
@@ -203,5 +215,49 @@ func FuzzCommentFlags(f *testing.F) {
 		if got := words(t, out, ""); !reflect.DeepEqual(got, want) {
 			t.Errorf("commentFlags(%q) = %q\nwords %q\nwant  %q", in, out, got, want)
 		}
+		out = removeFlag([]byte(in), "legacy")
+		if got := words(t, out, ""); !reflect.DeepEqual(got, want) {
+			t.Errorf("removeFlag(%q) = %q\nwords %q\nwant  %q", in, out, got, want)
+		}
 	})
+}
+
+// Removing or renaming a flag must not touch a longer name or cut a value.
+func TestEditExactFlag(t *testing.T) {
+	remove := &RemoveFlagTransform{FlagName: "cache"}
+	replace := &ReplaceFlagTransform{OldFlag: "cache", NewFlag: "store"}
+	tests := []struct {
+		name, in, want string
+		transform      Transform
+	}{
+		{
+			"longer name kept", "build --cache --cache_size=1000 --nocached\n",
+			"build --cache_size=1000 --nocached\n", remove,
+		},
+		{"quoted value", "build --cache=\"a b\" --jobs=4\n", "build --jobs=4\n", remove},
+		{"separate quoted value", "build --cache \"a b\" --jobs=4\n", "build --jobs=4\n", remove},
+		{"negated takes no value", "build --nocache //a\n", "build //a\n", remove},
+		{"only flag, CRLF", "build --cache\r\ntest --x\r\n", "test --x\r\n", remove},
+		{"only flag with comment", "build --cache # why\n", "# why\n", remove},
+		{
+			"continued", "build --jobs=4 \\\n  --cache=1 \\\n  --x\n",
+			"build --jobs=4 \\\n  --x\n", remove,
+		},
+		{"comment untouched", "# build --cache\n", "# build --cache\n", remove},
+		{
+			"rename", "build --cache=\"x --cache\" --nocache --cache_size=1 # --cache\n",
+			"build --store=\"x --cache\" --nostore --cache_size=1 # --cache\n", replace,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.transform.Apply([]byte(tt.in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
+	}
 }

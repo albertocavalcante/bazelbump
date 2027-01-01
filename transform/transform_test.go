@@ -737,12 +737,16 @@ func TestRemoveFlagFromLineWithMultipleFlags(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := transform.removeFlagFromLine(tt.input)
+			out, err := transform.Apply([]byte(tt.input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(out)
 			// Normalize whitespace for comparison
 			got = strings.Join(strings.Fields(got), " ")
 			want := strings.Join(strings.Fields(tt.want), " ")
 			if got != want {
-				t.Errorf("removeFlagFromLine(%q) = %q, want %q", tt.input, got, want)
+				t.Errorf("Apply(%q) = %q, want %q", tt.input, got, want)
 			}
 		})
 	}
