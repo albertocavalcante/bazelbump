@@ -172,7 +172,7 @@ func (f *File) argSpan(arg loadArg) (start, end int) {
 		end++
 	}
 	if arg.to.NamePos.Byte != arg.from.NamePos.Byte {
-		return arg.to.NamePos.Byte, end // name = "symbol"
+		return arg.to.NamePos.Byte, end // a renamed symbol
 	}
 	for start > 0 && isQuote(f.src[start-1]) {
 		start--
