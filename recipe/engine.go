@@ -372,39 +372,16 @@ func (e *Engine) ensureBazelDep(ctx *Context, depName, depVersion string, needed
 		return nil, err
 	}
 
-	// Check if dep already exists
-	depPattern := fmt.Sprintf(`bazel_dep\s*\(\s*name\s*=\s*"%s"`, depName)
-	if matched, _ := regexp.MatchString(depPattern, string(content)); matched {
-		return nil, nil // Already has dep
-	}
-
 	// Check if this dep is needed
 	mapping, needed := neededDeps[depName]
 	if !needed {
 		return nil, nil
 	}
 
-	// Find insertion point (after last bazel_dep or at end)
-	lines := strings.Split(string(content), "\n")
-	insertIdx := len(lines)
-
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Contains(lines[i], "bazel_dep(") {
-			insertIdx = i + 1
-			break
-		}
+	newContent, added, err := ast.AddBazelDep(content, mapping.DepName, mapping.DepVersion)
+	if err != nil || !added {
+		return nil, err
 	}
-
-	// Create new line
-	newDep := fmt.Sprintf(`bazel_dep(name = "%s", version = "%s")`, mapping.DepName, mapping.DepVersion)
-
-	// Insert
-	newLines := make([]string, 0, len(lines)+1)
-	newLines = append(newLines, lines[:insertIdx]...)
-	newLines = append(newLines, newDep)
-	newLines = append(newLines, lines[insertIdx:]...)
-
-	newContent := []byte(strings.Join(newLines, "\n"))
 
 	change := &FileChange{
 		Path:        modulePath,

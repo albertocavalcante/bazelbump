@@ -1259,33 +1259,10 @@ func (e *Executor) opEnsureBazelDep(ctx *Context, op *EnsureBazelDepOp) ([]*File
 		return nil, err
 	}
 
-	// Check if dep already exists
-	depPattern := fmt.Sprintf(`bazel_dep\s*\(\s*name\s*=\s*"%s"`, regexp.QuoteMeta(op.Name))
-	if matched, _ := regexp.MatchString(depPattern, string(content)); matched {
-		return nil, nil // Already has dep
+	newContent, added, err := ast.AddBazelDep(content, op.Name, op.Version)
+	if err != nil || !added {
+		return nil, err
 	}
-
-	// Find insertion point
-	lines := strings.Split(string(content), "\n")
-	insertIdx := len(lines)
-
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Contains(lines[i], "bazel_dep(") {
-			insertIdx = i + 1
-			break
-		}
-	}
-
-	// Create new line
-	newDep := fmt.Sprintf(`bazel_dep(name = "%s", version = "%s")`, op.Name, op.Version)
-
-	// Insert
-	newLines := make([]string, 0, len(lines)+1)
-	newLines = append(newLines, lines[:insertIdx]...)
-	newLines = append(newLines, newDep)
-	newLines = append(newLines, lines[insertIdx:]...)
-
-	newContent := []byte(strings.Join(newLines, "\n"))
 
 	change := &FileChange{
 		Path:        modulePath,
