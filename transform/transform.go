@@ -32,9 +32,11 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/albertocavalcante/bazelbump/analysis"
+	"github.com/albertocavalcante/bazelbump/bazelrc"
 )
 
 // Pre-compiled regex patterns for performance.
@@ -204,49 +206,9 @@ func (t *CommentFlagTransform) CanApply(issue *analysis.FlagIssue) bool {
 	return issue.IssueType == analysis.FlagDeprecated && issue.FlagName == t.FlagName
 }
 
-// Apply comments out lines containing the flag.
+// Apply comments out the flag, leaving the other flags of its line active.
 func (t *CommentFlagTransform) Apply(content []byte) ([]byte, error) {
-	lines := strings.Split(string(content), "\n")
-	var result []string
-
-	for _, line := range lines {
-		if t.lineContainsFlag(line) {
-			// Add deprecation comment before the line
-			reason := t.Reason
-			if reason == "" {
-				reason = "deprecated"
-			}
-			result = append(result, fmt.Sprintf("# DEPRECATED: %s", reason))
-			result = append(result, "# "+line)
-		} else {
-			result = append(result, line)
-		}
-	}
-
-	return []byte(strings.Join(result, "\n")), nil
-}
-
-// lineContainsFlag checks if a line contains the flag.
-func (t *CommentFlagTransform) lineContainsFlag(line string) bool {
-	trimmed := strings.TrimSpace(line)
-
-	// Skip empty lines and comments
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return false
-	}
-
-	patterns := []string{
-		`--` + regexp.QuoteMeta(t.FlagName) + `\b`,
-		`--no` + regexp.QuoteMeta(t.FlagName) + `\b`,
-	}
-
-	for _, p := range patterns {
-		if matched, _ := regexp.MatchString(p, line); matched {
-			return true
-		}
-	}
-
-	return false
+	return commentFlags(content, []*CommentFlagTransform{t}), nil
 }
 
 // ReplaceFlagTransform replaces one flag with another.
@@ -334,47 +296,62 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 		}
 
 		lines := strings.Split(string(content), "\n")
+		statements := bazelrc.Scan(content)
 
-		// Group issues by line number
-		byLine := make(map[int][]*analysis.FlagIssue)
+		// Group issues by statement, which may span several lines.
+		byStatement := make(map[int][]*analysis.FlagIssue)
 		for _, issue := range fileIssues {
-			byLine[issue.Line] = append(byLine[issue.Line], issue)
+			for i, st := range statements {
+				if st.FirstLine <= issue.Line && issue.Line <= st.LastLine {
+					byStatement[i] = append(byStatement[i], issue)
+					break
+				}
+			}
 		}
 
-		// Generate patches for each line with issues
-		for lineNum, lineIssues := range byLine {
-			if lineNum < 1 || lineNum > len(lines) {
-				continue
-			}
-
-			oldText := lines[lineNum-1]
-			newText := oldText
+		// Generate patches for each statement with issues
+		for i, lineIssues := range byStatement {
+			lineNum := statements[i].FirstLine
+			last := min(statements[i].LastLine, len(lines))
+			oldText := strings.Join(lines[lineNum-1:last], "\n")
+			var newText string
 			var transformNames []string
+			var comments []*CommentFlagTransform
+			edited := slices.Clone(lines[lineNum-1 : last])
+			dropped := make([]bool, len(edited))
 
 			for _, issue := range lineIssues {
 				transform := selectTransform(issue)
 				if transform == nil {
 					continue
 				}
-
-				// Apply transform to current newText
-				result, err := transform.Apply([]byte(newText))
-				if err != nil {
-					return nil, fmt.Errorf("apply %s to %s:%d: %w", transform.Name(), filePath, lineNum, err)
-				}
-
-				// For single-line transforms, extract just the relevant line
-				resultLines := strings.Split(string(result), "\n")
-				if len(resultLines) > 0 {
-					// Handle comment transform which adds lines
-					if _, ok := transform.(*CommentFlagTransform); ok {
-						newText = string(result)
-					} else {
-						newText = resultLines[0]
-					}
-				}
-
 				transformNames = append(transformNames, transform.Name())
+
+				if comment, ok := transform.(*CommentFlagTransform); ok {
+					comments = append(comments, comment)
+					continue
+				}
+
+				// Other transforms see only the line of their issue.
+				n := issue.Line - lineNum
+				result, err := transform.Apply([]byte(edited[n]))
+				if err != nil {
+					return nil, fmt.Errorf("apply %s to %s:%d: %w", transform.Name(), filePath, issue.Line, err)
+				}
+				edited[n], _, _ = strings.Cut(string(result), "\n")
+				dropped[n] = edited[n] == ""
+			}
+
+			for n := len(edited) - 1; n >= 0; n-- {
+				if dropped[n] {
+					edited = slices.Delete(edited, n, n+1)
+				}
+			}
+			newText = strings.Join(edited, "\n")
+
+			// Comments go last: they add lines that other transforms must not see.
+			if len(comments) > 0 {
+				newText = string(commentFlags([]byte(newText), comments))
 			}
 
 			// Only create patch if there's a change
@@ -468,7 +445,9 @@ func ApplyPatches(patches []*Patch, dryRun bool) error {
 			fmt.Printf("+++ %s\n", filePath)
 			for _, patch := range filePatches {
 				fmt.Printf("@@ -%d +%d @@\n", patch.OldLine, patch.OldLine)
-				fmt.Printf("-%s\n", patch.OldText)
+				for _, line := range strings.Split(patch.OldText, "\n") {
+					fmt.Printf("-%s\n", line)
+				}
 				if patch.NewText != "" {
 					// Handle multi-line new text (from comment transform)
 					for _, line := range strings.Split(patch.NewText, "\n") {
@@ -526,27 +505,14 @@ func applyPatchesToLines(lines []string, patches []*Patch) ([]string, error) {
 			return nil, fmt.Errorf("invalid line number %d", patch.OldLine)
 		}
 
+		// OldText may span several lines.
 		idx := patch.OldLine - 1
-
-		if patch.NewText == "" {
-			// Delete the line
-			result = append(result[:idx], result[idx+1:]...)
-		} else if strings.Contains(patch.NewText, "\n") {
-			// Multi-line replacement (e.g., from comment transform)
-			newLines := strings.Split(patch.NewText, "\n")
-			// Replace single line with multiple lines
-			// We must copy slices to avoid sharing the underlying array
-			// which would cause corruption when append modifies it
-			before := make([]string, idx)
-			copy(before, result[:idx])
-			after := make([]string, len(result)-idx-1)
-			copy(after, result[idx+1:])
-			result = append(before, newLines...)
-			result = append(result, after...)
-		} else {
-			// Simple replacement
-			result[idx] = patch.NewText
+		end := min(idx+strings.Count(patch.OldText, "\n")+1, len(result))
+		var newLines []string
+		if patch.NewText != "" {
+			newLines = strings.Split(patch.NewText, "\n")
 		}
+		result = slices.Concat(result[:idx], newLines, result[end:])
 	}
 
 	return result, nil
