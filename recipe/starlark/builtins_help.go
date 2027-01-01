@@ -467,7 +467,7 @@ func docUpdateBazelDep() BuiltinDoc {
 		},
 		Behavior: []string{
 			"Updates the version of an existing dependency",
-			"Fails if the dependency doesn't exist (use ensure_bazel_dep instead)",
+			"Warns if the dependency doesn't exist (use ensure_bazel_dep to add it)",
 		},
 		Example: `update_bazel_dep("rules_cc", "0.2.0")`,
 		SeeAlso: []string{"ensure_bazel_dep", "remove_bazel_dep"},
@@ -485,7 +485,7 @@ func docRemoveBazelDep() BuiltinDoc {
 		},
 		Behavior: []string{
 			"Removes the bazel_dep entry for the given name",
-			"No-op if the dependency doesn't exist",
+			"Warns and changes nothing if the dependency doesn't exist",
 		},
 		Example: `remove_bazel_dep("deprecated_rules")`,
 		SeeAlso: []string{"ensure_bazel_dep", "update_bazel_dep"},
