@@ -1450,7 +1450,7 @@ func (e *Executor) opReplaceFlag(ctx *Context, op *ReplaceFlagOp) ([]*FileChange
 		if err := ctx.TrackFile(filePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", filePath, err)
 		}
-		if err := os.WriteFile(filePath, newContent, 0644); err != nil {
+		if err := os.WriteFile(filePath, newContent, 0644); err != nil { //nolint:gosec // the recipe names the file, as before
 			return nil, err
 		}
 	}
@@ -1494,7 +1494,7 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 		if err := ctx.TrackFile(filePath); err != nil {
 			return nil, fmt.Errorf("failed to track file %s: %w", filePath, err)
 		}
-		if err := os.WriteFile(filePath, newContent, 0644); err != nil {
+		if err := os.WriteFile(filePath, newContent, 0644); err != nil { //nolint:gosec // the recipe names the file, as before
 			return nil, err
 		}
 	}
