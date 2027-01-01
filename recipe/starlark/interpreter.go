@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -737,6 +738,13 @@ func (i *Interpreter) builtinEdit(thread *starlark.Thread, fn *starlark.Builtin,
 		step.Operations = ops
 	} else {
 		return nil, fmt.Errorf("operations must be a list or a callable function, got %s", operations.Type())
+	}
+
+	// An edit that uses a scan's result runs after that scan.
+	for _, op := range step.Operations {
+		if detected, ok := op.(*EnsureLoadForDetectedOp); ok && !slices.Contains(step.DependsOn, detected.ScanResultRef.StepID) {
+			step.DependsOn = append(step.DependsOn, detected.ScanResultRef.StepID)
+		}
 	}
 
 	return stepValue{step: step}, nil

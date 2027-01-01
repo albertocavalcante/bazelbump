@@ -412,6 +412,9 @@ bazelbump recipe run ./my-recipe.star --step detect-rules --dry-run
 bazelbump recipe run ./my-recipe.star --step add-loads --dry-run
 ```
 
+An edit that uses `ensure_load_for_detected()` cannot run on its own, because
+`--step` skips the scan. Preview the whole recipe with `--dry-run` instead.
+
 ### Verbose Output
 
 Get detailed output for debugging:

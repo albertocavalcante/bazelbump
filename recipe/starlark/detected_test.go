@@ -65,3 +65,35 @@ func TestEnsureLoadForDetectedUsesItsScan(t *testing.T) {
 		t.Error("expected a failure when the scan has no results")
 	}
 }
+
+// Using a scan's result makes the edit run after the scan, even when the edit's
+// ID sorts first and it declares no depends_on.
+func TestEnsureLoadForDetectedDependsOnItsScan(t *testing.T) {
+	const script = `
+found = scan(id = "find", files = ["BUILD"], patterns = ["cc_library\\("])
+recipe(
+    name = "implicit",
+    version = "1.0.0",
+    steps = [found, edit(id = "add-loads", operations = [ensure_load_for_detected(found)])],
+)
+`
+	dir := t.TempDir()
+	recipePath := filepath.Join(t.TempDir(), "implicit.star")
+	path := filepath.Join(dir, "BUILD")
+	for name, content := range map[string]string{recipePath: script, path: "cc_library(name = \"a\")\n"} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := NewExecutor(dir, Options{}).ExecuteFromFile(recipePath, Options{})
+	if err != nil || !result.Success {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "\"cc_library\")") {
+		t.Errorf("no load added:\n%s", got)
+	}
+}

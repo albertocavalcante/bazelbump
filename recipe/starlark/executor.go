@@ -946,7 +946,8 @@ func (e *Executor) opEnsureLoadForDetected(ctx *Context, op *EnsureLoadForDetect
 	}
 	scanResult, ok := ctx.Outputs[ref.StepID].(*ScanResult)
 	if !ok {
-		return nil, fmt.Errorf("ensure_load_for_detected: no results from scan %q; list it in the recipe's steps, before this edit", ref.StepID)
+		return nil, fmt.Errorf("ensure_load_for_detected: no results from scan %q in this run; "+
+			"run the whole recipe from the start, not one step (--step) and not a resumed run", ref.StepID)
 	}
 
 	// Group matches by file

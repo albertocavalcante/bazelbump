@@ -241,7 +241,7 @@ bazelbump recipe run autoload-migration --dry-run
 bazelbump recipe run autoload-migration
 
 # Run specific step only
-bazelbump recipe run autoload-migration --step add-load-statements
+bazelbump recipe run autoload-migration --step detect-native-rules
 ```
 
 ## Relationship to Existing Code
