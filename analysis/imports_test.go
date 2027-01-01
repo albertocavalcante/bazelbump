@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/albertocavalcante/bazelbump/bazelrc"
 	"github.com/albertocavalcante/bazelbump/flagdb"
 )
 
@@ -55,9 +56,65 @@ func TestAnalyzeContinuationsAndImports(t *testing.T) {
 		t.Errorf("issues = %v in %d files, want %v in 3", got, result.FilesScanned, want)
 	}
 
-	write(".bazelrc", "import %workspace%/absent.bazelrc\n")
-	if _, err := analyze(); err == nil || !strings.Contains(err.Error(), "absent.bazelrc") {
-		t.Errorf("err = %v, want the missing import", err)
+	// Bazel needs this one; the other results still stand.
+	write(".bazelrc", "build "+flag+"\nimport %workspace%/absent.bazelrc\n")
+	result, err = analyze()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "absent.bazelrc") || len(result.FlagIssues) == 0 {
+		t.Errorf("warnings = %q, issues = %v", result.Warnings, result.FlagIssues)
+	}
+}
+
+// %workspace% is the closest workspace above the importing file, conditions on
+// the Bazel version are followed, and an unreadable try-import is ignored.
+func TestAnalyzeImportsAsBazelResolvesThem(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"MODULE.bazel": "",
+		".bazelrc": "try-import-if-bazel-version <9.0.0 %workspace%/old\n" +
+			"try-import-if-bazel-version ~9 %workspace%/new\n" +
+			"try-import %workspace%/e2e\nImport %workspace%/nothing\n",
+		"old":              "build --old_flag\n",
+		"new":              "build --old_flag\n",
+		"e2e/MODULE.bazel": "",
+		"e2e/.bazelrc":     "import %workspace%/../preset\n",
+		"preset":           "build --old_flag\n",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := New(WithProjectPath(dir), WithFromVersion("8.0.0"), WithToVersion("9.0.0"), WithFlagDB(testFlagDB(t))).Analyze()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, issue := range result.FlagIssues {
+		got = append(got, filepath.Base(issue.File))
+	}
+	slices.Sort(got)
+	if want := []string{"new", "preset"}; !slices.Equal(got, want) || len(result.Warnings) != 0 {
+		t.Errorf("issues in %v, warnings %q, want issues in %v", got, result.Warnings, want)
+	}
+}
+
+func TestVersionMatches(t *testing.T) {
+	for condition, want := range map[string]bool{
+		"<9.0.0": true, "<8.1.4": false, "<=8.1.4": true, ">8.1.4": false, ">=8.0.0": true,
+		"==8.1.4": true, "!=8.1.4": false, "~8": true, "~8.1": true, "~8.1.5": false, "~8.0": false, "~7": false,
+	} {
+		operator := strings.TrimRight(condition, "0123456789.")
+		got := versionMatches("8.1.4", &bazelrc.VersionCondition{Operator: operator, Version: condition[len(operator):]})
+		if got != want {
+			t.Errorf("8.1.4 %s = %v, want %v", condition, got, want)
+		}
 	}
 }
 

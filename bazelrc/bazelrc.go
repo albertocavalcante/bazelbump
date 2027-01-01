@@ -123,7 +123,7 @@ func newLine(src []byte, st Statement) Line {
 
 // extractImport extracts an Import from a line if applicable.
 func extractImport(line Line) *Import {
-	cmd := strings.ToLower(line.Command)
+	cmd := line.Command // Bazel matches it case-sensitively
 
 	switch {
 	case cmd == "import":

@@ -34,6 +34,7 @@ import (
 
 	"github.com/albertocavalcante/bazelbump/bazelrc"
 	"github.com/albertocavalcante/bazelbump/flagdb"
+	"github.com/albertocavalcante/bazelbump/internal/version"
 )
 
 // IssueType categorizes the type of flag issue.
@@ -70,6 +71,7 @@ type AnalysisResult struct {
 	ToVersion    string      // Target Bazel version
 	FlagIssues   []FlagIssue // List of flag issues found
 	FilesScanned int         // Number of .bazelrc files scanned
+	Warnings     []string    // Imports that could not be read
 }
 
 // Analyzer performs Bazel upgrade impact analysis on a project.
@@ -173,12 +175,13 @@ func (a *Analyzer) Analyze() (*AnalysisResult, error) {
 		return nil, fmt.Errorf("find bazelrc files: %w", err)
 	}
 
-	files, err := a.loadBazelrcFiles(bazelrcFiles)
+	files, warnings, err := a.loadBazelrcFiles(bazelrcFiles)
 	if err != nil {
 		return nil, err
 	}
 
 	result.FilesScanned = len(files)
+	result.Warnings = warnings
 
 	// Analyze each file
 	for _, file := range files {
@@ -220,13 +223,13 @@ func (a *Analyzer) findBazelrcFiles() ([]string, error) {
 }
 
 // loadBazelrcFiles parses the given files and every file they import, each one
-// once.
-func (a *Analyzer) loadBazelrcFiles(paths []string) ([]*bazelrc.File, error) {
-	var files []*bazelrc.File
+// once. It returns a warning for each import Bazel needs and cannot be read.
+func (a *Analyzer) loadBazelrcFiles(paths []string) (files []*bazelrc.File, warnings []string, err error) {
 	var seen []os.FileInfo
 
-	var load func(path string) error
-	load = func(path string) error {
+	// load fails only if path itself cannot be read.
+	var load func(path, workspace string) error
+	load = func(path, workspace string) error {
 		info, err := os.Stat(path)
 		if err != nil {
 			return err
@@ -237,21 +240,19 @@ func (a *Analyzer) loadBazelrcFiles(paths []string) ([]*bazelrc.File, error) {
 		if slices.ContainsFunc(seen, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
 			return nil
 		}
-		seen = append(seen, info)
-
 		file, err := bazelrc.ParseFile(path)
 		if err != nil {
 			return err
 		}
+		seen = append(seen, info)
 		files = append(files, file)
 
 		for _, imp := range file.Imports {
-			target := a.resolveImport(imp.Path)
-			if _, err := os.Stat(target); imp.Optional && errors.Is(err, fs.ErrNotExist) {
+			if imp.Version != nil && !versionMatches(a.toVersion, imp.Version) {
 				continue
 			}
-			if err := load(target); err != nil {
-				return fmt.Errorf("%s:%d: import %s: %w", path, imp.Line, imp.Path, err)
+			if err := load(resolveImport(workspace, imp.Path), workspace); err != nil && !imp.Optional {
+				warnings = append(warnings, fmt.Sprintf("%s:%d: import %s: %v", path, imp.Line, imp.Path, err))
 			}
 		}
 		return nil
@@ -262,24 +263,90 @@ func (a *Analyzer) loadBazelrcFiles(paths []string) ([]*bazelrc.File, error) {
 		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := load(path); err != nil {
-			return nil, fmt.Errorf("analyze %s: %w", path, err)
+		if err := load(path, a.workspaceOf(path)); err != nil {
+			return nil, nil, fmt.Errorf("analyze %s: %w", path, err)
 		}
 	}
 
-	return files, nil
+	return files, warnings, nil
+}
+
+// workspaceOf returns what %workspace% stands for in the given file: the closest
+// directory above it that is a Bazel workspace, or the project directory.
+func (a *Analyzer) workspaceOf(path string) string {
+	isWorkspace := func(dir string) bool {
+		return slices.ContainsFunc([]string{"MODULE.bazel", "REPO.bazel", "WORKSPACE.bazel", "WORKSPACE"},
+			func(marker string) bool {
+				info, err := os.Stat(filepath.Join(dir, marker))
+				return err == nil && info.Mode().IsRegular()
+			})
+	}
+
+	project := filepath.Clean(a.projectPath)
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if isWorkspace(dir) {
+			return dir
+		}
+		if dir == project || dir == filepath.Dir(dir) {
+			break
+		}
+	}
+
+	// The project may be a folder of a larger workspace.
+	dir, err := filepath.Abs(project)
+	for err == nil && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+		if isWorkspace(dir) {
+			return dir
+		}
+	}
+
+	return project
 }
 
 // resolveImport returns the file an import path names. Relative paths are taken
 // from the workspace root, where Bazel is usually run.
-func (a *Analyzer) resolveImport(path string) string {
+func resolveImport(workspace, path string) string {
 	if rest, ok := strings.CutPrefix(path, "%workspace%"); ok {
-		return filepath.Join(a.projectPath, rest)
+		return filepath.Join(workspace, rest)
 	}
 	if filepath.IsAbs(path) {
 		return path
 	}
-	return filepath.Join(a.projectPath, path)
+	return filepath.Join(workspace, path)
+}
+
+// versionMatches reports whether Bazel of the given version follows a
+// try-import-if-bazel-version with this condition. It is true if either version
+// cannot be read.
+func versionMatches(bazel string, condition *bazelrc.VersionCondition) bool {
+	have, errHave := version.Parse(bazel)
+	want, errWant := version.Parse(condition.Version)
+	if errHave != nil || errWant != nil {
+		return true
+	}
+
+	order := have.Compare(want)
+	switch condition.Operator {
+	case "<":
+		return order < 0
+	case "<=":
+		return order <= 0
+	case ">":
+		return order > 0
+	case ">=":
+		return order >= 0
+	case "==":
+		return order == 0
+	case "!=":
+		return order != 0
+	case "~":
+		// ~8 is any 8.x; ~8.1 and ~8.1.4 stay within 8.1.
+		sameMinor := have.Minor() == want.Minor() || !strings.Contains(condition.Version, ".")
+		return order >= 0 && have.Major() == want.Major() && sameMinor
+	default:
+		return true
+	}
 }
 
 // within reports whether path, with links resolved, is inside dir.

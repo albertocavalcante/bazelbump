@@ -337,6 +337,13 @@ func outputAnalysisJSON(result *analysis.AnalysisResult) error {
 	return enc.Encode(result)
 }
 
+// printAnalysisWarnings prints what the analysis could not read.
+func printAnalysisWarnings(result *analysis.AnalysisResult) {
+	for _, warning := range result.Warnings {
+		fmt.Printf("%s %s\n", color(colorYellow, "[WARN]"), warning)
+	}
+}
+
 // outputAnalysisText outputs the analysis result as human-readable text
 func outputAnalysisText(result *analysis.AnalysisResult) {
 	fmt.Printf("%s Analyzing upgrade from Bazel %s to %s\n",
@@ -345,6 +352,8 @@ func outputAnalysisText(result *analysis.AnalysisResult) {
 		color(colorCyan, result.ToVersion))
 	fmt.Printf("    Project: %s\n", result.ProjectPath)
 	fmt.Printf("    Files scanned: %d\n\n", result.FilesScanned)
+	printAnalysisWarnings(result)
+	printAnalysisWarnings(result)
 
 	if !result.HasIssues() {
 		fmt.Printf("%s No issues found!\n", color(colorGreen, "[OK]"))
@@ -494,6 +503,7 @@ func runApply(args []string) error {
 	}
 
 	fmt.Printf("    Files scanned: %d\n\n", result.FilesScanned)
+	printAnalysisWarnings(result)
 
 	if !result.HasIssues() {
 		fmt.Printf("%s No issues found! Nothing to apply.\n", color(colorGreen, "[OK]"))
