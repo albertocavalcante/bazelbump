@@ -26,17 +26,17 @@
 package starlark
 
 import (
-	"slices"
-	"maps"
-	"errors"
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
