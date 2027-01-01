@@ -88,6 +88,12 @@ type Options struct {
 	DryRun      bool
 	StepID      string // Run only this step (empty = all)
 	Verbose     bool
+	Tracker     FileTracker // Optional, records files for undo
+}
+
+// FileTracker is told about a file before a recipe changes it.
+type FileTracker interface {
+	TrackFile(path string) error
 }
 
 // Run executes a recipe.
@@ -105,6 +111,7 @@ func (e *Engine) Run(name string, opts Options) (*Result, error) {
 		ProjectPath: opts.ProjectPath,
 		DryRun:      opts.DryRun,
 		Outputs:     make(map[string]any),
+		Tracker:     opts.Tracker,
 	}
 
 	result := &Result{
@@ -407,6 +414,9 @@ func (e *Engine) ensureBazelDep(ctx *Context, depName, depVersion string, needed
 	}
 
 	if !ctx.DryRun {
+		if err := ctx.track(modulePath); err != nil {
+			return nil, err
+		}
 		if err := os.WriteFile(modulePath, newContent, 0644); err != nil {
 			return nil, err
 		}
@@ -488,6 +498,9 @@ func (e *Engine) ensureLoadStatements(ctx *Context, file string, rules []Detecte
 	}
 
 	if !ctx.DryRun {
+		if err := ctx.track(file); err != nil {
+			return nil, err
+		}
 		if err := os.WriteFile(file, newContent, 0644); err != nil {
 			return nil, err
 		}

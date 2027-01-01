@@ -241,8 +241,7 @@ func TestFileTracker_CopyOnWrite(t *testing.T) {
 	}
 
 	// Verify backup exists
-	backupPath := filepath.Join(snapshots[0].Path, "test.txt")
-	content, err := os.ReadFile(backupPath)
+	content, err := os.ReadFile(backupPath(snapshots[0].Path, "test.txt"))
 	if err != nil {
 		t.Fatalf("failed to read backup: %v", err)
 	}

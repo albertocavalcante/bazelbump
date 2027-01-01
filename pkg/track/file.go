@@ -5,6 +5,8 @@ package track
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +15,15 @@ import (
 	"sort"
 	"strings"
 	"time"
+)
+
+// StrategyFile is the strategy that restores files from a snapshot.
+const StrategyFile = "file"
+
+// Permissions of the files and directories bazelbump creates for itself.
+const (
+	dirMode  = 0o755
+	fileMode = 0o644
 )
 
 // fileTracker implements the Tracker interface using file-based snapshots.
@@ -24,6 +35,7 @@ type fileTracker struct {
 	snapshotDir   string
 	modifiedFiles map[string]bool
 	backedUp      map[string]bool // tracks which files have been backed up
+	previousRun   []byte          // last-run.json before this run, nil if none
 }
 
 // newFileTracker creates a new file-based tracker.
@@ -51,14 +63,89 @@ func (t *fileTracker) BeforeRun(ctx context.Context, recipeName string) error {
 	t.snapshotID = t.startTime.Format("20060102-150405")
 	t.snapshotDir = filepath.Join(SnapshotsDir(t.opts.ProjectPath), t.snapshotID)
 
-	if !t.opts.DryRun {
-		// Create snapshot directory
-		if err := os.MkdirAll(t.snapshotDir, 0755); err != nil {
-			return fmt.Errorf("failed to create snapshot directory: %w", err)
-		}
+	if t.opts.DryRun {
+		return nil
 	}
 
+	root := SnapshotsDir(t.opts.ProjectPath)
+	if err := os.MkdirAll(root, dirMode); err != nil {
+		return fmt.Errorf("failed to create snapshot directory: %w", err)
+	}
+
+	// Two runs in the same second must not share a snapshot.
+	base := t.snapshotID
+	for i := 2; ; i++ {
+		err := os.Mkdir(t.snapshotDir, dirMode)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) {
+			return fmt.Errorf("failed to create snapshot directory: %w", err)
+		}
+		t.snapshotID = fmt.Sprintf("%s-%d", base, i)
+		t.snapshotDir = filepath.Join(root, t.snapshotID)
+	}
+
+	// Keep the backups out of git without touching the project's .gitignore.
+	if err := os.WriteFile(filepath.Join(t.snapshotDir, ".gitignore"), []byte("*\n"), fileMode); err != nil {
+		return fmt.Errorf("failed to ignore snapshot directory: %w", err)
+	}
+
+	previous, err := os.ReadFile(LastRunPath(t.opts.ProjectPath))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to read last-run.json: %w", err)
+	}
+	t.previousRun = previous
+
 	return nil
+}
+
+// backupPath returns where a snapshot keeps the original of relPath. The suffix
+// stops Bazel and recipes from treating a backed up BUILD file as one.
+func backupPath(snapshotDir, relPath string) string {
+	return filepath.Join(snapshotDir, "files", relPath+".orig")
+}
+
+// fileHash returns the hash of the file's content, or "" if there is no file.
+func fileHash(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// writeRunInfo records the run in the snapshot and in last-run.json.
+func (t *fileTracker) writeRunInfo(success bool, hashes map[string]string) error {
+	files := make([]string, 0, len(t.modifiedFiles))
+	for f := range t.modifiedFiles {
+		files = append(files, f)
+	}
+	sort.Strings(files)
+
+	info := &RunInfo{
+		Recipe:        t.recipeName,
+		Timestamp:     t.startTime,
+		ModifiedFiles: files,
+		Strategy:      StrategyFile,
+		Success:       success,
+		SnapshotID:    t.snapshotID,
+		AfterHashes:   hashes,
+	}
+
+	metaData, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal snapshot metadata: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(t.snapshotDir, "metadata.json"), metaData, fileMode); err != nil {
+		return fmt.Errorf("failed to write snapshot metadata: %w", err)
+	}
+
+	return WriteLastRun(t.opts.ProjectPath, info)
 }
 
 // TrackFile backs up a file before modification (copy-on-write).
@@ -70,11 +157,10 @@ func (t *fileTracker) TrackFile(path string) error {
 	}
 
 	relPath, err := filepath.Rel(t.opts.ProjectPath, absPath)
-	if err != nil {
-		relPath = absPath
+	if err != nil || !filepath.IsLocal(relPath) {
+		t.opts.Logger("Warning: %s is outside the project, so undo will not restore it", path)
+		return nil
 	}
-
-	t.modifiedFiles[relPath] = true
 
 	// Only backup once per file (copy-on-write)
 	if t.backedUp[relPath] {
@@ -88,17 +174,8 @@ func (t *fileTracker) TrackFile(path string) error {
 
 	// Create backup if file exists
 	if _, err := os.Stat(absPath); err == nil {
-		backupPath := filepath.Join(t.snapshotDir, relPath)
-
-		// Create backup directory structure
-		backupDir := filepath.Dir(backupPath)
-		if err := os.MkdirAll(backupDir, 0755); err != nil {
-			return fmt.Errorf("failed to create backup directory: %w", err)
-		}
-
-		// Copy file
-		if err := copyFile(absPath, backupPath); err != nil {
-			return fmt.Errorf("failed to backup %s: %w", relPath, err)
+		if copyErr := copyFile(absPath, backupPath(t.snapshotDir, relPath)); copyErr != nil {
+			return fmt.Errorf("failed to backup %s: %w", relPath, copyErr)
 		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to stat %s: %w", path, err)
@@ -107,7 +184,11 @@ func (t *fileTracker) TrackFile(path string) error {
 	// (it's a new file that will be created)
 
 	t.backedUp[relPath] = true
-	return nil
+	t.modifiedFiles[relPath] = true
+
+	// Record the run before the file changes, so an interrupted run can be
+	// undone too.
+	return t.writeRunInfo(false, nil)
 }
 
 // AfterRun writes tracking info and cleans up old snapshots.
@@ -116,32 +197,28 @@ func (t *fileTracker) AfterRun(ctx context.Context, success bool) error {
 		return nil
 	}
 
-	files := make([]string, 0, len(t.modifiedFiles))
-	for f := range t.modifiedFiles {
-		files = append(files, f)
+	hashes := make(map[string]string, len(t.modifiedFiles))
+	changed := false
+	for relPath := range t.modifiedFiles {
+		before, err := fileHash(backupPath(t.snapshotDir, relPath))
+		if err != nil {
+			return fmt.Errorf("failed to read backup of %s: %w", relPath, err)
+		}
+		after, err := fileHash(filepath.Join(t.opts.ProjectPath, relPath))
+		if err != nil {
+			return fmt.Errorf("failed to read %s: %w", relPath, err)
+		}
+		hashes[relPath] = after
+		changed = changed || before != after
 	}
 
-	info := &RunInfo{
-		Recipe:        t.recipeName,
-		Timestamp:     t.startTime,
-		ModifiedFiles: files,
-		Strategy:      "file",
-		Success:       success,
-		SnapshotID:    t.snapshotID,
+	// A run that changed nothing, or was rolled back, leaves the previous run
+	// undoable.
+	if len(t.modifiedFiles) == 0 || (!success && !changed) {
+		return t.discard()
 	}
 
-	// Write snapshot metadata
-	metaPath := filepath.Join(t.snapshotDir, "metadata.json")
-	metaData, err := json.MarshalIndent(info, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal snapshot metadata: %w", err)
-	}
-	if err := os.WriteFile(metaPath, metaData, 0644); err != nil {
-		return fmt.Errorf("failed to write snapshot metadata: %w", err)
-	}
-
-	// Write last-run.json
-	if err := WriteLastRun(t.opts.ProjectPath, info); err != nil {
+	if err := t.writeRunInfo(success, hashes); err != nil {
 		return err
 	}
 
@@ -151,6 +228,69 @@ func (t *fileTracker) AfterRun(ctx context.Context, success bool) error {
 	}
 
 	return nil
+}
+
+// discard removes this run's snapshot and restores the previous last-run.json.
+func (t *fileTracker) discard() error {
+	if err := os.RemoveAll(t.snapshotDir); err != nil {
+		return fmt.Errorf("failed to remove empty snapshot: %w", err)
+	}
+
+	lastRun := LastRunPath(t.opts.ProjectPath)
+	if t.previousRun != nil {
+		return os.WriteFile(lastRun, t.previousRun, fileMode)
+	}
+	if err := os.Remove(lastRun); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove last-run.json: %w", err)
+	}
+	return nil
+}
+
+// ChangedSinceRun returns the files of info whose content is neither what the
+// run left nor what it found, so undoing would lose a later edit.
+func ChangedSinceRun(projectPath string, info *RunInfo) ([]string, error) {
+	snapshotDir := filepath.Join(SnapshotsDir(projectPath), info.SnapshotID)
+
+	var changed []string
+	for _, relPath := range info.ModifiedFiles {
+		after, ok := info.AfterHashes[relPath]
+		if !ok {
+			continue
+		}
+		current, err := fileHash(filepath.Join(projectPath, relPath))
+		if err != nil {
+			return nil, fmt.Errorf("failed to read %s: %w", relPath, err)
+		}
+		before, err := fileHash(backupPath(snapshotDir, relPath))
+		if err != nil {
+			return nil, fmt.Errorf("failed to read backup of %s: %w", relPath, err)
+		}
+		if current != after && current != before {
+			changed = append(changed, relPath)
+		}
+	}
+	return changed, nil
+}
+
+// ReadSnapshot returns the run recorded in a snapshot.
+func ReadSnapshot(projectPath, snapshotID string) (*RunInfo, error) {
+	if snapshotID != filepath.Base(snapshotID) || !filepath.IsLocal(snapshotID) {
+		return nil, fmt.Errorf("invalid snapshot ID %q", snapshotID)
+	}
+
+	data, err := os.ReadFile(filepath.Join(SnapshotsDir(projectPath), snapshotID, "metadata.json"))
+	if os.IsNotExist(err) {
+		return nil, fmt.Errorf("snapshot %s not found", snapshotID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read snapshot metadata: %w", err)
+	}
+
+	info := &RunInfo{}
+	if err := json.Unmarshal(data, info); err != nil {
+		return nil, fmt.Errorf("failed to parse snapshot metadata: %w", err)
+	}
+	return info, nil
 }
 
 // GetLastRun returns information about the last recipe run.
@@ -183,25 +323,20 @@ func (t *fileTracker) Undo(snapshotID string) error {
 		return fmt.Errorf("snapshot %s not found", snapshotID)
 	}
 
-	// Load metadata if we don't have info
 	if info == nil {
-		metaPath := filepath.Join(snapshotDir, "metadata.json")
-		data, err := os.ReadFile(metaPath)
+		var err error
+		info, err = ReadSnapshot(t.opts.ProjectPath, snapshotID)
 		if err != nil {
-			return fmt.Errorf("failed to read snapshot metadata: %w", err)
-		}
-		info = &RunInfo{}
-		if err := json.Unmarshal(data, info); err != nil {
-			return fmt.Errorf("failed to parse snapshot metadata: %w", err)
+			return err
 		}
 	}
 
 	// Restore each modified file
 	for _, relPath := range info.ModifiedFiles {
-		backupPath := filepath.Join(snapshotDir, relPath)
+		backup := backupPath(snapshotDir, relPath)
 		targetPath := filepath.Join(t.opts.ProjectPath, relPath)
 
-		if _, err := os.Stat(backupPath); os.IsNotExist(err) {
+		if _, err := os.Stat(backup); os.IsNotExist(err) {
 			// No backup means it was a new file - delete it
 			if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("failed to remove new file %s: %w", relPath, err)
@@ -210,7 +345,7 @@ func (t *fileTracker) Undo(snapshotID string) error {
 			return fmt.Errorf("failed to stat backup %s: %w", relPath, err)
 		} else {
 			// Restore from backup
-			if err := copyFile(backupPath, targetPath); err != nil {
+			if err := restoreFile(backup, targetPath); err != nil {
 				return fmt.Errorf("failed to restore %s: %w", relPath, err)
 			}
 		}
@@ -256,7 +391,7 @@ func (t *fileTracker) ListSnapshots() ([]SnapshotInfo, error) {
 			if err != nil || fi.IsDir() {
 				return nil
 			}
-			if filepath.Base(path) != "metadata.json" {
+			if strings.HasSuffix(path, ".orig") {
 				fileCount++
 			}
 			return nil
@@ -298,6 +433,18 @@ func (t *fileTracker) cleanupOldSnapshots() error {
 	}
 
 	return nil
+}
+
+// restoreFile copies src over dst and gives dst the permissions of src.
+func restoreFile(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if err := copyFile(src, dst); err != nil {
+		return err
+	}
+	return os.Chmod(dst, info.Mode().Perm())
 }
 
 // copyFile copies a file from src to dst.

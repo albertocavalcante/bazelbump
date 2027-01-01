@@ -64,8 +64,14 @@ For non-git directories, restores from snapshot backup.
 		return err
 	}
 
-	// Read last run info to determine strategy
-	info, err := track.ReadLastRun(*projectPath)
+	// Read the run to undo: the chosen snapshot, or the last run
+	var info *track.RunInfo
+	var err error
+	if *snapshotID != "" {
+		info, err = track.ReadSnapshot(*projectPath, *snapshotID)
+	} else {
+		info, err = track.ReadLastRun(*projectPath)
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "no previous run found") {
 			fmt.Printf("%s No previous bazelbump run found to undo.\n", color(colorYellow, "[INFO]"))
@@ -114,6 +120,20 @@ For non-git directories, restores from snapshot backup.
 		}
 	}
 
+	if info.Strategy == track.StrategyFile && !*force {
+		changed, changedErr := track.ChangedSinceRun(*projectPath, info)
+		if changedErr != nil {
+			return changedErr
+		}
+		if len(changed) > 0 {
+			fmt.Printf("%s Changed since the run: %s\n",
+				color(colorYellow, "[WARN]"), strings.Join(changed, ", "))
+			if !*dryRun {
+				return fmt.Errorf("undo aborted to keep those edits; use --force to discard them")
+			}
+		}
+	}
+
 	if *dryRun {
 		fmt.Printf("%s Dry run complete. Would restore %d file(s).\n",
 			color(colorGreen, "[OK]"),
@@ -124,7 +144,8 @@ For non-git directories, restores from snapshot backup.
 
 	// Create tracker and perform undo
 	tracker, err := track.NewTracker(track.TrackerOptions{
-		ProjectPath: *projectPath,
+		ProjectPath:       *projectPath,
+		ForceFileStrategy: info.Strategy == track.StrategyFile,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create tracker: %w", err)

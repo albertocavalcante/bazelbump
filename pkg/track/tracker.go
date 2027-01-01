@@ -74,6 +74,10 @@ type RunInfo struct {
 	// SnapshotID is the snapshot identifier (for file strategy).
 	SnapshotID string `json:"snapshot_id,omitempty"`
 
+	// AfterHashes maps each modified file to the hash of its content when the
+	// run ended, empty if the run left no file (for file strategy).
+	AfterHashes map[string]string `json:"after_hashes,omitempty"`
+
 	// GitCommit is the HEAD commit at the start of the run (for git strategy).
 	GitCommit string `json:"git_commit,omitempty"`
 

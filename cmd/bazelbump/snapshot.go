@@ -93,7 +93,8 @@ Snapshots are only available for non-git directories.
 
 	// Check if we're in a git repo
 	tracker, err := track.NewTracker(track.TrackerOptions{
-		ProjectPath: *projectPath,
+		ProjectPath:       *projectPath,
+		ForceFileStrategy: true,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create tracker: %w", err)
