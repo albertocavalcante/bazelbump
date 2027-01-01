@@ -881,6 +881,15 @@ func (e *Executor) executeOperation(ctx *Context, op Operation) ([]*FileChange, 
 	}
 }
 
+// skipStateDir keeps edits out of bazelbump's own directory, which holds the
+// backups that undo restores.
+func skipStateDir(info os.FileInfo) error {
+	if info.Name() == ".bazelbump" {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
 // opEnsureLoad ensures a load statement exists for a rule.
 func (e *Executor) opEnsureLoad(ctx *Context, op *EnsureLoadOp) ([]*FileChange, error) {
 	if op.Rule == "" || op.LoadFrom == "" {
@@ -894,8 +903,11 @@ func (e *Executor) opEnsureLoad(ctx *Context, op *EnsureLoadOp) ([]*FileChange, 
 	} else {
 		// Find all BUILD files
 		err := filepath.Walk(ctx.ProjectPath, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil || info.IsDir() {
+			if walkErr != nil {
 				return nil
+			}
+			if info.IsDir() {
+				return skipStateDir(info)
 			}
 			base := filepath.Base(path)
 			if base == "BUILD" || base == "BUILD.bazel" {
@@ -965,8 +977,11 @@ func (e *Executor) opRemoveLoad(ctx *Context, op *RemoveLoadOp) ([]*FileChange, 
 		files = []string{filepath.Join(ctx.ProjectPath, op.File)}
 	} else {
 		err := filepath.Walk(ctx.ProjectPath, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil || info.IsDir() {
+			if walkErr != nil {
 				return nil
+			}
+			if info.IsDir() {
+				return skipStateDir(info)
 			}
 			base := filepath.Base(path)
 			if base == "BUILD" || base == "BUILD.bazel" {
@@ -1555,8 +1570,11 @@ func (e *Executor) opReplaceText(ctx *Context, op *ReplaceTextOp) ([]*FileChange
 	// Find files matching patterns
 	for _, pattern := range op.FilePatterns {
 		err := filepath.Walk(ctx.ProjectPath, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil || info.IsDir() {
+			if walkErr != nil {
 				return nil
+			}
+			if info.IsDir() {
+				return skipStateDir(info)
 			}
 			matched, _ := filepath.Match(pattern, filepath.Base(path))
 			if matched {

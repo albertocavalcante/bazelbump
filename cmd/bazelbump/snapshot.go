@@ -39,8 +39,8 @@ func runSnapshot(args []string) error {
 func printSnapshotUsage() {
 	fmt.Fprintf(os.Stderr, `Manage bazelbump snapshots.
 
-Snapshots are file backups created when running recipes in non-git directories.
-They allow undoing changes even without git version control.
+Snapshots are file backups created when running recipes. They allow undoing
+changes, including ones git does not have.
 
 %s
   bazelbump snapshot <subcommand> [flags]
@@ -66,7 +66,6 @@ func runSnapshotList(args []string) error {
 		fmt.Fprintf(os.Stderr, `List available snapshots.
 
 Shows all file-based snapshots that can be used to undo changes.
-Snapshots are only available for non-git directories.
 
 %s
   bazelbump snapshot list [flags]
@@ -91,19 +90,12 @@ Snapshots are only available for non-git directories.
 		return err
 	}
 
-	// Check if we're in a git repo
 	tracker, err := track.NewTracker(track.TrackerOptions{
-		ProjectPath: *projectPath,
+		ProjectPath:       *projectPath,
+		ForceFileStrategy: true,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create tracker: %w", err)
-	}
-
-	if tracker.Strategy() == "git" {
-		fmt.Printf("%s This is a git repository. Snapshots are only used for non-git directories.\n",
-			color(colorYellow, "[INFO]"))
-		fmt.Printf("    For git repos, use 'bazelbump undo' which uses git checkout.\n")
-		return nil
 	}
 
 	snapshots, err := tracker.ListSnapshots()
@@ -132,7 +124,7 @@ func outputSnapshotListJSON(snapshots []track.SnapshotInfo) error {
 func outputSnapshotListText(snapshots []track.SnapshotInfo) {
 	if len(snapshots) == 0 {
 		fmt.Printf("%s No snapshots found.\n", color(colorYellow, "[INFO]"))
-		fmt.Printf("\nSnapshots are created when running recipes in non-git directories.\n")
+		fmt.Printf("\nSnapshots are created when running recipes.\n")
 		return
 	}
 

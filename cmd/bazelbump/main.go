@@ -1640,7 +1640,16 @@ recipe's steps. Always run with --dry-run first to preview changes.
 		Verbose:     *verbose,
 	}
 
+	tracker, err := startTracking(*projectPath, name, *dryRun)
+	if err != nil {
+		return err
+	}
+	if tracker != nil {
+		opts.Tracker = tracker
+	}
+
 	result, err := engine.Run(name, opts)
+	finishTracking(tracker, err == nil && result.Success)
 	if err != nil {
 		return fmt.Errorf("recipe execution failed: %w", err)
 	}
@@ -2237,6 +2246,20 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		}
 	}
 
+	// A resumed run is recorded on its own, so say how to undo the first part.
+	if stateOpts != nil && (stateOpts.resume || stateOpts.resumeRun != "") && !dryRun {
+		fmt.Fprint(os.Stderr, resumedUndoNote(projectPath, recipe.Name))
+	}
+
+	// Record what the run changes so that it can be undone
+	tracker, err := startTracking(projectPath, recipe.Name, dryRun)
+	if err != nil {
+		return err
+	}
+	if tracker != nil {
+		baseOpts.Tracker = tracker
+	}
+
 	// Phase 4: Create executor with capabilities and execute
 	var result *recipestar.Result
 	if len(execOpts) > 0 {
@@ -2245,6 +2268,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		execInterp := recipestar.NewInterpreter(interpOpts...)
 		recipe, parseErr = execInterp.LoadFile(absPath)
 		if parseErr != nil {
+			finishTracking(tracker, false)
 			return fmt.Errorf("failed to parse recipe: %w", parseErr)
 		}
 		result, err = executor.ExecuteWithState(recipe, baseOpts)
@@ -2255,6 +2279,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		result, err = executor.ExecuteFromFile(absPath, baseOpts)
 	}
 
+	finishTracking(tracker, err == nil && result.Success)
 	if err != nil {
 		return fmt.Errorf("recipe execution failed: %w", err)
 	}

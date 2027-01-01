@@ -100,6 +100,17 @@ type Context struct {
 
 	// Changes made (for rollback)
 	Changes []*FileChange
+
+	// Tracker, if set, records files for undo
+	Tracker FileTracker
+}
+
+// track tells the tracker, if any, that path is about to change.
+func (c *Context) track(path string) error {
+	if c.Tracker == nil {
+		return nil
+	}
+	return c.Tracker.TrackFile(path)
 }
 
 // FileChange records a change made to a file.
