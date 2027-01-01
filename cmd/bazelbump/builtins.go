@@ -39,13 +39,14 @@ signatures and descriptions. Use with a builtin name for detailed help.
 
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, 1)
+	if err != nil {
 		return err
 	}
 
 	// If a specific builtin name is provided, show detailed help
-	if fs.NArg() > 0 {
-		builtinName := fs.Arg(0)
+	if len(positional) > 0 {
+		builtinName := positional[0]
 		return showBuiltinHelp(builtinName, *jsonOutput)
 	}
 

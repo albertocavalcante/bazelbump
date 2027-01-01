@@ -59,7 +59,8 @@ If no --template is specified, prompts interactively for template selection.
 	force := fs.Bool("force", false, "Overwrite existing file")
 	listTemplates := fs.Bool("list", false, "List available templates")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, 1)
+	if err != nil {
 		return err
 	}
 
@@ -69,12 +70,12 @@ If no --template is specified, prompts interactively for template selection.
 	}
 
 	// Require recipe name
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		fs.Usage()
 		return fmt.Errorf("recipe name required")
 	}
 
-	recipeName := fs.Arg(0)
+	recipeName := positional[0]
 
 	// If no template specified, run in interactive mode
 	if *templateName == "" {

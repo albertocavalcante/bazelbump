@@ -87,7 +87,7 @@ Snapshots are only available for non-git directories.
 	projectPath := fs.String("path", ".", "Path to project directory")
 	jsonOutput := fs.Bool("json", false, "Output results as JSON")
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
@@ -191,16 +191,17 @@ This action cannot be undone.
 	projectPath := fs.String("path", ".", "Path to project directory")
 	force := fs.Bool("force", false, "Skip confirmation prompt")
 
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseArgs(fs, args, 1)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		fs.Usage()
 		return fmt.Errorf("snapshot ID required")
 	}
 
-	snapshotID := fs.Arg(0)
+	snapshotID := positional[0]
 
 	// Confirm unless --force
 	if !*force {

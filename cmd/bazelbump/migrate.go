@@ -50,7 +50,7 @@ func runMigrate(args []string) error {
 		fmt.Fprintln(os.Stderr, "  - bazelisk must be installed")
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 

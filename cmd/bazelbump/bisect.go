@@ -91,7 +91,7 @@ func runBisect(args []string) error {
 		fmt.Fprintln(os.Stderr, "  - For commit-level: GITHUB_TOKEN recommended to avoid rate limiting")
 	}
 
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseArgs(fs, args, 0); err != nil {
 		return err
 	}
 
