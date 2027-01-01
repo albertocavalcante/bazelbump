@@ -469,8 +469,8 @@ func copyFile(src, dst string) error {
 	defer dstFile.Close()
 
 	// The umask may have narrowed the mode of a new file.
-	if err := dstFile.Chmod(srcInfo.Mode().Perm()); err != nil {
-		return err
+	if chmodErr := dstFile.Chmod(srcInfo.Mode().Perm()); chmodErr != nil {
+		return chmodErr
 	}
 
 	_, err = io.Copy(dstFile, srcFile)
