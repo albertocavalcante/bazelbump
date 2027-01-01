@@ -19,6 +19,7 @@ func TestAutoloadMigrationIgnoresWhatIsNotACall(t *testing.T) {
 		{"renamed load", "load(\"//t:c.bzl\", cc_library = \"mine\")\ncc_library(name = \"a\")\n", false},
 		{"defined here", "def cc_library(name):\n    pass\n\ncc_library(name = \"a\")\n", false},
 		{"comment and strings", "# cc_library( is here\nx = \"cc_library(\"\n\"\"\"\ncc_library(\n\"\"\"\n", false},
+		{"does not parse", "load(\"//t:c.bzl\", \"cc_library\")\ncc_library(name = \"a\")\nx = = 1\n", false},
 		{"real use", "x = \"#\"; cc_library(name = \"a\")  # c\n", true},
 	}
 	for _, tt := range tests {

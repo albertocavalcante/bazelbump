@@ -31,3 +31,17 @@ func TestScanFileFindsCallsInCodeOnly(t *testing.T) {
 		t.Errorf("matched lines %v, want the TODO on 5 and the call on 7", lines)
 	}
 }
+
+// A loaded name is not reported, whatever the shape of the pattern.
+func TestScanFileSkipsLoadedNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "BUILD")
+	if err := os.WriteFile(path, []byte("load(\"//t:c.bzl\", \"cc_library\")\n# cc_library( x\ncc_library( name = \"a\")\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, pattern := range []string{`\bcc_library\b`, `cc_library\s*\(\s*`, `cc_library`} {
+		matches, err := NewExecutor(filepath.Dir(path), Options{}).scanFile(path, []*regexp.Regexp{regexp.MustCompile(pattern)})
+		if err != nil || len(matches) != 0 {
+			t.Errorf("%s: matches = %+v, err = %v", pattern, matches, err)
+		}
+	}
+}

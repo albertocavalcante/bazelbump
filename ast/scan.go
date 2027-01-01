@@ -18,13 +18,14 @@ type ScanLine struct {
 }
 
 // ScanLines splits src into lines and returns the names the file binds itself,
-// by load, def or assignment. For a file that does not parse, no name or load
-// is reported.
-func ScanLines(path string, src []byte) (lines []ScanLine, bound map[string]bool) {
+// by load, def or assignment. For a file that does not parse, it returns the
+// parse error along with the lines, and no name or load.
+func ScanLines(path string, src []byte) (lines []ScanLine, bound map[string]bool, err error) {
 	code := maskLiterals(src)
 	bound = make(map[string]bool)
 	var loads [][2]int // first and last line, from 1
-	if f, err := bzl.Parse(path, src); err == nil {
+	f, err := bzl.Parse(path, src)
+	if err == nil {
 		for _, stmt := range f.Stmt {
 			switch s := stmt.(type) {
 			case *bzl.LoadStmt:
@@ -52,7 +53,7 @@ func ScanLines(path string, src []byte) (lines []ScanLine, bound map[string]bool
 		}
 		lines = append(lines, line)
 	}
-	return lines, bound
+	return lines, bound, err
 }
 
 // blank overwrites src[from:to] with spaces, keeping line breaks.

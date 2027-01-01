@@ -67,6 +67,10 @@ detected = scan(
 )
 ```
 
+A pattern whose match ends in `(` is looked for in code only: comments, strings
+and load statements are skipped. Names the file loads or defines itself are
+never reported.
+
 The scan result is a **future reference** - it doesn't contain actual values during recipe parsing, but is resolved during execution. You can use it in later steps:
 
 ```starlark

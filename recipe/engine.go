@@ -248,7 +248,12 @@ func scanFileForRules(path string, patterns []*regexp.Regexp) ([]DetectedRule, e
 	}
 
 	var rules []DetectedRule
-	lines, bound := ast.ScanLines(path, src)
+	lines, bound, err := ast.ScanLines(path, src)
+	if err != nil {
+		// No load can be added to a file that does not parse, so nothing in it
+		// asks for a dependency either.
+		return nil, nil
+	}
 	for i, line := range lines {
 		// Rule usage is looked for in code only.
 		for _, pattern := range patterns {

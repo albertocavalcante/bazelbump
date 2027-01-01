@@ -748,14 +748,15 @@ func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, er
 	}
 
 	var matches []Match
-	lines, bound := ast.ScanLines(path, src)
+	// Files such as .bazelrc do not parse; their lines are still searched.
+	lines, bound, _ := ast.ScanLines(path, src)
 	for i, line := range lines {
 		// Check for pattern matches
 		for _, pattern := range patterns {
 			matchStr := pattern.FindString(line.Text)
 			// A pattern for a call is looked for in code only; others may
 			// ask for comments or strings.
-			call := strings.HasSuffix(matchStr, "(")
+			call := strings.HasSuffix(strings.TrimRight(matchStr, " \t"), "(")
 			if call {
 				matchStr = pattern.FindString(line.Code)
 			}
@@ -767,7 +768,7 @@ func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, er
 			ruleName := strings.TrimRight(matchStr, "( \t")
 
 			// Skip if already loaded or defined here
-			if call && bound[ruleName] {
+			if bound[ruleName] {
 				continue
 			}
 
