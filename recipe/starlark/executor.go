@@ -26,7 +26,6 @@
 package starlark
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -46,9 +45,6 @@ import (
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
-
-// quotedWordPattern matches quoted words like "symbol" in load statements.
-var quotedWordPattern = regexp.MustCompile(`"(\w+)"`)
 
 // Executor runs Starlark recipes through the three-phase execution model.
 type Executor struct {
@@ -746,62 +742,50 @@ func (e *Executor) executeScan(ctx *Context, scan *ScanStep) (*ScanResult, error
 
 // scanFile scans a single file for pattern matches.
 func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, error) {
-	f, err := os.Open(path)
+	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 
 	var matches []Match
-	scanner := bufio.NewScanner(f)
-	lineNum := 0
-
-	// Track existing load statements to skip already-loaded rules
-	loadedRules := make(map[string]bool)
-
-	for scanner.Scan() {
-		lineNum++
-		line := scanner.Text()
-
-		// Parse load statements
-		if strings.Contains(line, "load(") {
-			if idx := strings.Index(line, ","); idx != -1 {
-				rest := line[idx+1:]
-				symbolMatches := quotedWordPattern.FindAllStringSubmatch(rest, -1)
-				for _, m := range symbolMatches {
-					loadedRules[m[1]] = true
-				}
-			}
-			continue
-		}
-
+	lines, bound := ast.ScanLines(path, src)
+	for i, line := range lines {
 		// Check for pattern matches
 		for _, pattern := range patterns {
-			if matchStr := pattern.FindString(line); matchStr != "" {
-				// Extract rule name
-				ruleName := strings.TrimRight(matchStr, "( \t")
-
-				// Skip if already loaded
-				if loadedRules[ruleName] {
-					continue
-				}
-
-				match := Match{
-					File: path,
-					Line: lineNum,
-					Text: strings.TrimSpace(line),
-					Rule: ruleName,
-				}
-
-				// Determine family from known mappings
-				match.Family = e.getRuleFamily(ruleName)
-
-				matches = append(matches, match)
+			matchStr := pattern.FindString(line.Text)
+			// A pattern for a call is looked for in code only; others may
+			// ask for comments or strings.
+			call := strings.HasSuffix(matchStr, "(")
+			if call {
+				matchStr = pattern.FindString(line.Code)
 			}
+			if matchStr == "" || line.Load {
+				continue
+			}
+
+			// Extract rule name
+			ruleName := strings.TrimRight(matchStr, "( \t")
+
+			// Skip if already loaded or defined here
+			if call && bound[ruleName] {
+				continue
+			}
+
+			match := Match{
+				File: path,
+				Line: i + 1,
+				Text: strings.TrimSpace(line.Text),
+				Rule: ruleName,
+			}
+
+			// Determine family from known mappings
+			match.Family = e.getRuleFamily(ruleName)
+
+			matches = append(matches, match)
 		}
 	}
 
-	return matches, scanner.Err()
+	return matches, nil
 }
 
 // getRuleFamily returns the rule family for a known rule.

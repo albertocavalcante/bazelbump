@@ -4,7 +4,6 @@
 package recipe
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -22,9 +21,6 @@ const (
 	// defaultVerifyTimeout is the default timeout for verification commands.
 	defaultVerifyTimeout = 5 * time.Minute
 )
-
-// quotedWordPattern matches quoted words like "symbol" in load statements.
-var quotedWordPattern = regexp.MustCompile(`"(\w+)"`)
 
 // Engine executes recipes.
 type Engine struct {
@@ -246,45 +242,22 @@ func (e *Engine) runScanStep(ctx *Context, scan *ScanStep) (any, []*FileChange, 
 
 // scanFileForRules scans a file for native rule usage.
 func scanFileForRules(path string, patterns []*regexp.Regexp) ([]DetectedRule, error) {
-	f, err := os.Open(path)
+	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 
 	var rules []DetectedRule
-	scanner := bufio.NewScanner(f)
-	lineNum := 0
-
-	// Track existing load statements
-	loadedRules := make(map[string]bool)
-
-	for scanner.Scan() {
-		lineNum++
-		line := scanner.Text()
-
-		// Check for existing load statements
-		if strings.Contains(line, "load(") {
-			// Extract loaded symbols
-			// Simple pattern: load("...", "symbol1", "symbol2")
-			if idx := strings.Index(line, ","); idx != -1 {
-				rest := line[idx+1:]
-				matches := quotedWordPattern.FindAllStringSubmatch(rest, -1)
-				for _, m := range matches {
-					loadedRules[m[1]] = true
-				}
-			}
-			continue
-		}
-
-		// Check for rule usage
+	lines, bound := ast.ScanLines(path, src)
+	for i, line := range lines {
+		// Rule usage is looked for in code only.
 		for _, pattern := range patterns {
-			if match := pattern.FindString(line); match != "" {
+			if match := pattern.FindString(line.Code); match != "" {
 				// Extract rule name (remove trailing paren/whitespace)
 				ruleName := strings.TrimRight(match, "( \t")
 
-				// Skip if already loaded
-				if loadedRules[ruleName] {
+				// Skip if already loaded or defined here
+				if bound[ruleName] {
 					continue
 				}
 
@@ -296,7 +269,7 @@ func scanFileForRules(path string, patterns []*regexp.Regexp) ([]DetectedRule, e
 
 				rules = append(rules, DetectedRule{
 					File:   path,
-					Line:   lineNum,
+					Line:   i + 1,
 					Rule:   ruleName,
 					Family: mapping.Family,
 				})
@@ -304,7 +277,7 @@ func scanFileForRules(path string, patterns []*regexp.Regexp) ([]DetectedRule, e
 		}
 	}
 
-	return rules, scanner.Err()
+	return rules, nil
 }
 
 // runEditStep modifies files.
