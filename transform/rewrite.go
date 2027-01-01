@@ -82,9 +82,25 @@ func withoutWords(src []byte, st bazelrc.Statement, removed map[int]bool) string
 
 // removeFlag removes the flag and its value from every statement.
 func removeFlag(content []byte, flag string) []byte {
+	return removeFlagWhere(content, flag, func(string) bool { return true })
+}
+
+// removeFlagWhere removes the flag from the statements whose command, such as
+// "build" or "build:ci", is accepted.
+func removeFlagWhere(content []byte, flag string, accept func(command string) bool) []byte {
 	return rewriteStatements(content, func(st bazelrc.Statement) (string, bool) {
+		if len(st.Words) == 0 || !accept(st.Words[0].Value) {
+			return "", false
+		}
 		removed := make(map[int]bool)
 		for i := 1; i < len(st.Words); i++ {
+			if name, value, ok := strings.Cut(flag, "="); ok {
+				// A flag given with a value names only that setting.
+				if st.Words[i].Value == "--"+name+"="+value {
+					removed[i] = true
+				}
+				continue
+			}
 			for _, j := range flagWords(st.Words, i, flag) {
 				removed[j] = true
 				i = j
