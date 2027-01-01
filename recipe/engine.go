@@ -248,7 +248,7 @@ func scanFileForRules(path string, patterns []*regexp.Regexp) ([]DetectedRule, e
 	}
 
 	var rules []DetectedRule
-	lines, bound, err := ast.ScanLines(path, src)
+	lines, loaded, defined, err := ast.ScanLines(path, src)
 	if err != nil {
 		// No load can be added to a file that does not parse, so nothing in it
 		// asks for a dependency either.
@@ -266,7 +266,7 @@ func scanFileForRules(path string, patterns []*regexp.Regexp) ([]DetectedRule, e
 			ruleName := strings.TrimRight(match, "( \t")
 
 			// Skip if already loaded or defined here
-			if bound[ruleName] {
+			if loaded[ruleName] || defined[ruleName] {
 				continue
 			}
 

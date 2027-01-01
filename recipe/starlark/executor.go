@@ -749,7 +749,7 @@ func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, er
 
 	var matches []Match
 	// Files such as .bazelrc do not parse; their lines are still searched.
-	lines, bound, _ := ast.ScanLines(path, src)
+	lines, loaded, defined, _ := ast.ScanLines(path, src)
 	for i, line := range lines {
 		// Check for pattern matches
 		for _, pattern := range patterns {
@@ -767,8 +767,8 @@ func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, er
 			// Extract rule name
 			ruleName := strings.TrimRight(matchStr, "( \t")
 
-			// Skip if already loaded or defined here
-			if bound[ruleName] {
+			// Skip if already loaded, or a call of something defined here
+			if loaded[ruleName] || (call && defined[ruleName]) {
 				continue
 			}
 

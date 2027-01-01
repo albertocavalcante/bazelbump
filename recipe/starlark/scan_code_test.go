@@ -45,3 +45,15 @@ func TestScanFileSkipsLoadedNames(t *testing.T) {
 		}
 	}
 }
+
+// A scan for a name, not a call, still finds what the file defines.
+func TestScanFileFindsDefinedNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "defs.bzl")
+	if err := os.WriteFile(path, []byte("RULES_VERSION = \"1\"\nx = RULES_VERSION\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	matches, err := NewExecutor(filepath.Dir(path), Options{}).scanFile(path, []*regexp.Regexp{regexp.MustCompile(`RULES_VERSION`)})
+	if err != nil || len(matches) != 2 {
+		t.Errorf("matches = %+v, err = %v, want 2", matches, err)
+	}
+}

@@ -17,12 +17,13 @@ type ScanLine struct {
 	Load bool   // part of a load statement
 }
 
-// ScanLines splits src into lines and returns the names the file binds itself,
-// by load, def or assignment. For a file that does not parse, it returns the
-// parse error along with the lines, and no name or load.
-func ScanLines(path string, src []byte) (lines []ScanLine, bound map[string]bool, err error) {
+// ScanLines splits src into lines and returns the names the file binds itself:
+// those it loads, and those it defines by def or assignment. For a file that
+// does not parse, it returns the parse error along with the lines, and no name
+// or load.
+func ScanLines(path string, src []byte) (lines []ScanLine, loaded, defined map[string]bool, err error) {
 	code := maskLiterals(src)
-	bound = make(map[string]bool)
+	loaded, defined = make(map[string]bool), make(map[string]bool)
 	var loads [][2]int // first and last line, from 1
 	f, err := bzl.Parse(path, src)
 	if err == nil {
@@ -30,16 +31,16 @@ func ScanLines(path string, src []byte) (lines []ScanLine, bound map[string]bool
 			switch s := stmt.(type) {
 			case *bzl.LoadStmt:
 				for _, to := range s.To {
-					bound[to.Name] = true
+					loaded[to.Name] = true
 				}
 				start, end := s.Span()
 				blank(code, start.Byte, end.Byte)
 				loads = append(loads, [2]int{start.Line, end.Line})
 			case *bzl.DefStmt:
-				bound[s.Name] = true
+				defined[s.Name] = true
 			case *bzl.AssignExpr:
 				if name, ok := s.LHS.(*bzl.Ident); ok {
-					bound[name.Name] = true
+					defined[name.Name] = true
 				}
 			}
 		}
@@ -53,7 +54,7 @@ func ScanLines(path string, src []byte) (lines []ScanLine, bound map[string]bool
 		}
 		lines = append(lines, line)
 	}
-	return lines, bound, err
+	return lines, loaded, defined, err
 }
 
 // blank overwrites src[from:to] with spaces, keeping line breaks.

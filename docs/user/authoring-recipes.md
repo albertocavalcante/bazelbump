@@ -68,8 +68,8 @@ detected = scan(
 ```
 
 A pattern whose match ends in `(` is looked for in code only: comments, strings
-and load statements are skipped. Names the file loads or defines itself are
-never reported.
+and load statements are skipped, as are calls of names the file defines itself.
+Names the file loads are not reported, if the file parses.
 
 The scan result is a **future reference** - it doesn't contain actual values during recipe parsing, but is resolved during execution. You can use it in later steps:
 
