@@ -30,6 +30,15 @@ func TestScan(t *testing.T) {
 			}},
 		},
 		{
+			name: "trailing whitespace is stripped first",
+			in:   "a \\ \r\nb \"c \v\f\r\nd\ve",
+			want: []statement{
+				{Values: []string{"a"}, Raw: []string{"a"}, Lines: []int{1}},
+				{Values: []string{"b", "c"}, Raw: []string{"b", `"c`}, Lines: []int{2, 2}},
+				{Values: []string{"d\ve"}, Raw: []string{"d\ve"}, Lines: []int{3}},
+			},
+		},
+		{
 			name: "continuations",
 			in:   "build \\\r\n  --a \\\r\n  --b#c\r\n",
 			want: []statement{{

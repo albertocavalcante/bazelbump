@@ -59,6 +59,30 @@ func TestApplyKeepsOtherFlags(t *testing.T) {
 			want:   reason + "# build \\\n#   --legacy\ntest --x\n",
 		},
 		{
+			name:   "value ending in backslashes",
+			in:     "build --legacy=a\\\\ --jobs=4\n",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build --legacy=a\\\\ #\nbuild --jobs=4\n",
+		},
+		{
+			name:   "backslash at the end of the file",
+			in:     "build --legacy=1\\",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   reason + "# build --legacy=1\\ #",
+		},
+		{
+			name:   "unterminated quote, CRLF",
+			in:     "build --legacy --a=\"x\r\ntest --y\r\n",
+			issues: []*analysis.FlagIssue{deprecated("legacy")},
+			want:   "# DEPRECATED: gone\r\n# build --legacy\r\nbuild --a=\"x\r\ntest --y\r\n",
+		},
+		{
+			name:   "removal leaves other continued lines alone",
+			in:     "build --dead --jobs=4 \\\n  --dead_code=1\ntest --y\n",
+			issues: []*analysis.FlagIssue{removed},
+			want:   "build --jobs=4 \\\n  --dead_code=1\ntest --y\n",
+		},
+		{
 			name:   "longer name untouched",
 			in:     "build --legacy_mode --jobs=4\n",
 			issues: []*analysis.FlagIssue{deprecated("legacy")},

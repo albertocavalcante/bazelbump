@@ -23,7 +23,9 @@ type Statement struct {
 }
 
 // Scan splits a .bazelrc file into statements the way Bazel does (rc_file.cc
-// and blaze_util::Tokenize), keeping the source positions.
+// and blaze_util::Tokenize), keeping the source positions. Bazel joins all
+// "\\\r\n" lines before all "\\\n" lines; Scan joins both in one pass, which
+// differs only for files mixing the two line endings.
 func Scan(src []byte) []Statement {
 	s := scanner{src: src, line: 1}
 	var statements []Statement
@@ -55,17 +57,35 @@ func (s *scanner) skipContinuations() {
 	}
 }
 
-// peek returns the next byte of the statement, or false at its end.
+// peek returns the next byte of the statement, or false at its end. Bazel
+// strips a line before reading it, so trailing whitespace is never returned.
 func (s *scanner) peek() (byte, bool) {
 	s.skipContinuations()
 	if s.pos >= len(s.src) || s.src[s.pos] == '\n' {
 		return 0, false
 	}
+	if isBlank(s.src[s.pos]) {
+		ahead := *s
+		for ahead.pos < len(ahead.src) && isBlank(ahead.src[ahead.pos]) {
+			ahead.pos++
+			ahead.skipContinuations()
+		}
+		if ahead.pos >= len(ahead.src) || ahead.src[ahead.pos] == '\n' {
+			*s = ahead
+			return 0, false
+		}
+	}
 	return s.src[s.pos], true
 }
 
+// isBlank reports whether c is stripped from the ends of a line.
+func isBlank(c byte) bool {
+	return isSpace(c) || c == '\v' || c == '\f'
+}
+
+// isSpace reports whether c separates words.
 func isSpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f'
+	return c == ' ' || c == '\t' || c == '\r' || c == 0
 }
 
 func (s *scanner) statement() Statement {

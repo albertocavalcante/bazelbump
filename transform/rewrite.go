@@ -44,20 +44,22 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 			if name != "--"+t.FlagName && name != "--no"+t.FlagName {
 				continue
 			}
-			reason := t.Reason
+			// The reason may hold Bazel's own text; keep it on one line.
+			reason := strings.Join(strings.Fields(t.Reason), " ")
 			if reason == "" {
 				reason = "deprecated"
 			}
 			comment := "# " + raw(0) + " " + raw(i)
 			removed[i] = true
-			// "--name value" takes the next word with it.
+			// "--name value" takes the next word with it. A value starting
+			// with "-" cannot be told from a flag without the flag's type.
 			if !hasValue && name == "--"+t.FlagName && i+1 < len(st.Words) && !strings.HasPrefix(st.Words[i+1].Value, "-") {
 				i++
 				comment += " " + raw(i)
 				removed[i] = true
 			}
-			reasons = append(reasons, "# DEPRECATED: "+reason)
-			comments = append(comments, "# DEPRECATED: "+reason, comment)
+			reasons = append(reasons, closed("# DEPRECATED: "+reason))
+			comments = append(comments, closed("# DEPRECATED: "+reason), closed(comment))
 			break
 		}
 	}
@@ -68,8 +70,12 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 	case len(st.Words) - 1:
 		// Nothing stays active, so the statement is commented out as written.
 		old := strings.Split(string(src[st.Start:st.End]), "\n")
-		for _, line := range old {
-			reasons = append(reasons, "# "+strings.TrimSuffix(line, "\r"))
+		for i, line := range old {
+			line = "# " + strings.TrimSuffix(line, "\r")
+			if i == len(old)-1 {
+				line = closed(line)
+			}
+			reasons = append(reasons, line)
 		}
 		return strings.Join(reasons, eol), true
 	}
@@ -85,4 +91,13 @@ func commentStatement(src []byte, st bazelrc.Statement, transforms []*CommentFla
 	}
 	kept.Write(src[last:st.End])
 	return strings.Join(append(comments, kept.String()), eol), true
+}
+
+// closed keeps a comment line from continuing onto the next one: Bazel joins
+// lines ending in a backslash before it looks for comments.
+func closed(line string) string {
+	if strings.HasSuffix(line, "\\") {
+		return line + " #"
+	}
+	return line
 }

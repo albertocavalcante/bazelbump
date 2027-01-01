@@ -314,9 +314,11 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 			lineNum := statements[i].FirstLine
 			last := min(statements[i].LastLine, len(lines))
 			oldText := strings.Join(lines[lineNum-1:last], "\n")
-			newText := oldText
+			var newText string
 			var transformNames []string
 			var comments []*CommentFlagTransform
+			edited := slices.Clone(lines[lineNum-1 : last])
+			dropped := make([]bool, len(edited))
 
 			for _, issue := range lineIssues {
 				transform := selectTransform(issue)
@@ -330,13 +332,22 @@ func GeneratePatches(issues []*analysis.FlagIssue) ([]*Patch, error) {
 					continue
 				}
 
-				// Apply transform to current newText
-				result, err := transform.Apply([]byte(newText))
+				// Other transforms see only the line of their issue.
+				n := issue.Line - lineNum
+				result, err := transform.Apply([]byte(edited[n]))
 				if err != nil {
-					return nil, fmt.Errorf("apply %s to %s:%d: %w", transform.Name(), filePath, lineNum, err)
+					return nil, fmt.Errorf("apply %s to %s:%d: %w", transform.Name(), filePath, issue.Line, err)
 				}
-				newText = string(result)
+				edited[n], _, _ = strings.Cut(string(result), "\n")
+				dropped[n] = edited[n] == ""
 			}
+
+			for n := len(edited) - 1; n >= 0; n-- {
+				if dropped[n] {
+					edited = slices.Delete(edited, n, n+1)
+				}
+			}
+			newText = strings.Join(edited, "\n")
 
 			// Comments go last: they add lines that other transforms must not see.
 			if len(comments) > 0 {
@@ -434,7 +445,9 @@ func ApplyPatches(patches []*Patch, dryRun bool) error {
 			fmt.Printf("+++ %s\n", filePath)
 			for _, patch := range filePatches {
 				fmt.Printf("@@ -%d +%d @@\n", patch.OldLine, patch.OldLine)
-				fmt.Printf("-%s\n", patch.OldText)
+				for _, line := range strings.Split(patch.OldText, "\n") {
+					fmt.Printf("-%s\n", line)
+				}
 				if patch.NewText != "" {
 					// Handle multi-line new text (from comment transform)
 					for _, line := range strings.Split(patch.NewText, "\n") {
