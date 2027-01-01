@@ -69,6 +69,11 @@ func TestUpdateBazelDep(t *testing.T) {
 		},
 		{"positional", "bazel_dep(\"rules_go\", \"1\")\n", "bazel_dep(\"rules_go\", \"2.0\")\n"},
 		{"no version", "bazel_dep(name = \"rules_go\")\n", "bazel_dep(name = \"rules_go\", version = \"2.0\")\n"},
+		{
+			"every dep of that name",
+			"bazel_dep(\"rules_go\", \"1\")\nbazel_dep(name = \"rules_go\", version = \"3\")\n",
+			"bazel_dep(\"rules_go\", \"2.0\")\nbazel_dep(name = \"rules_go\", version = \"2.0\")\n",
+		},
 		{"other dep", "bazel_dep(name = \"x\", repo_name = \"rules_go\", version = \"1\")\n", ""},
 	}
 	for _, tt := range tests {
@@ -88,6 +93,16 @@ func TestUpdateBazelDep(t *testing.T) {
 	}
 	if _, _, err := UpdateBazelDep([]byte("bazel_dep(name = \"rules_go\", version = V)\n"), "rules_go", "2"); err == nil {
 		t.Error("expected an error for a version that is not a string")
+	}
+}
+
+func TestBazelDepEmptyName(t *testing.T) {
+	src := []byte("bazel_dep(name = N)\n")
+	if _, _, err := UpdateBazelDep(src, "", "1"); err == nil {
+		t.Error("update: expected an error")
+	}
+	if _, _, err := RemoveBazelDep(src, ""); err == nil {
+		t.Error("remove: expected an error")
 	}
 }
 

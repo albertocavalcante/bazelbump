@@ -5,6 +5,7 @@ package ast
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -96,35 +97,54 @@ func AddBazelDep(src []byte, name, version string) (out []byte, added bool, err 
 	return out, true, nil
 }
 
-// UpdateBazelDep sets the version of the bazel_dep with the given name. It
+// UpdateBazelDep sets the version of every bazel_dep with the given name. It
 // reports false if there is no such dep.
 func UpdateBazelDep(src []byte, name, version string) (out []byte, found bool, err error) {
-	deps, err := bazelDeps(src)
+	deps, err := depsNamed(src, name)
 	if err != nil {
 		return nil, false, err
 	}
-	i := slices.IndexFunc(deps, func(d bazelDep) bool { return d.name == name })
-	if i < 0 {
-		return src, false, nil
-	}
-
-	call := deps[i].call
+	out = src
 	quoted := strconv.Quote(version)
-	if old := stringArg(call, "version", 1); old != nil {
-		if old.Value == version {
-			return src, true, nil
+	// Backwards, so that earlier positions stay valid.
+	for _, dep := range slices.Backward(deps.named) {
+		old := stringArg(dep.call, "version", 1)
+		switch {
+		case old != nil && old.Value == version:
+			continue
+		case old != nil:
+			start, end := old.Span()
+			out = slices.Concat(out[:start.Byte], []byte(quoted), out[end.Byte:])
+		case hasArg(dep.call, "version", 1):
+			return nil, true, fmt.Errorf("cannot update bazel_dep %q: its version is not a string", name)
+		default:
+			// Add one after the name, which is the first argument or a keyword.
+			_, end := stringArg(dep.call, "name", 0).Span()
+			out = slices.Concat(out[:end.Byte], []byte(", version = "+quoted), out[end.Byte:])
 		}
-		start, end := old.Span()
-		return slices.Concat(src[:start.Byte], []byte(quoted), src[end.Byte:]), true, nil
 	}
-	if hasArg(call, "version", 1) {
-		return nil, true, fmt.Errorf("cannot update bazel_dep %q: its version is not a string", name)
+	return out, len(deps.named) > 0, nil
+}
+
+type namedDeps struct {
+	all   int
+	named []bazelDep
+}
+
+// depsNamed returns the bazel_dep calls with the given name, which must not be
+// empty: a name that cannot be read is empty too.
+func depsNamed(src []byte, name string) (namedDeps, error) {
+	if name == "" {
+		return namedDeps{}, errors.New("bazel_dep name is empty")
 	}
-	// Without a version, add one after the name, which is the first argument
-	// or a keyword.
-	_, end := stringArg(call, "name", 0).Span()
-	add := []byte(", version = " + quoted)
-	return slices.Concat(src[:end.Byte], add, src[end.Byte:]), true, nil
+	deps, err := bazelDeps(src)
+	found := namedDeps{all: len(deps)}
+	for _, dep := range deps {
+		if dep.name == name {
+			found.named = append(found.named, dep)
+		}
+	}
+	return found, err
 }
 
 // hasArg reports whether the call passes the parameter in any form.
@@ -144,30 +164,24 @@ func hasArg(call *bzl.CallExpr, name string, position int) bool {
 // RemoveBazelDep removes every bazel_dep with the given name, with the lines
 // it occupies. Comments above it stay. It reports false if there is none.
 func RemoveBazelDep(src []byte, name string) (out []byte, found bool, err error) {
-	deps, err := bazelDeps(src)
+	deps, err := depsNamed(src, name)
 	if err != nil {
 		return nil, false, err
 	}
+	if len(deps.named) == 0 {
+		return src, false, nil
+	}
 	out = src
-	left := len(deps)
 	// Backwards, so that earlier positions stay valid.
-	for _, dep := range slices.Backward(deps) {
-		if dep.name != name {
-			continue
-		}
+	for _, dep := range slices.Backward(deps.named) {
 		start, end := dep.call.Span()
 		from, to := callLines(out, start.Byte, end.Byte)
 		out = slices.Concat(out[:from], out[to:])
-		left--
-		found = true
-	}
-	if !found {
-		return src, false, nil
 	}
 
 	// Code sharing a line with the call can be left broken, so check.
 	after, err := bazelDeps(out)
-	if err != nil || len(after) != left {
+	if err != nil || len(after) != deps.all-len(deps.named) {
 		return nil, false, fmt.Errorf("cannot remove bazel_dep %q: put each bazel_dep on its own lines", name)
 	}
 	return out, true, nil
