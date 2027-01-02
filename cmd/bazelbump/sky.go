@@ -10,12 +10,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
 
 	recipestar "github.com/albertocavalcante/bazelbump/recipe/starlark"
+)
+
+const (
+	skyEditCommand = "edit"
+	skyTimeout     = 30 * time.Second
+	skyOutputLimit = 64 << 10
 )
 
 // Only a caller-selected executable may receive a snapshot. Do not search
@@ -28,9 +35,9 @@ func skyPlanner(binary string) (recipestar.RuleDepPlanner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--sky: %w", err)
 	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, errors.New("--sky requires a regular executable")
+	identity, err := identifySky(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("--sky: %w", err)
 	}
 	return func(req recipestar.RuleDepRequest) (recipestar.RuleDepPlan, error) {
 		var empty recipestar.RuleDepPlan
@@ -38,14 +45,19 @@ func skyPlanner(binary string) (recipestar.RuleDepPlanner, error) {
 		if err != nil {
 			return empty, err
 		}
-		args := []string{"edit", "remove", "deps", "--workspace", root, "--target", req.Target, "--label", req.Label, "--stdin", "--output=json"}
+		args := []string{skyEditCommand, "remove", "deps", "--workspace", root, "--target", req.Target, "--label", req.Label, "--stdin", "--output=json"}
 		if req.Direct {
 			args = append(args, "--direct")
 		} else {
 			args = append(args, "--branch", req.Branch)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if current, checkErr := identifySky(resolved); checkErr != nil || !os.SameFile(identity.file, current.file) || identity.digest != current.digest {
+			return empty, errors.New("--sky executable changed after recipe initialization")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), skyTimeout)
 		defer cancel()
+		// #nosec G204 -- The caller explicitly trusts this exact absolute executable.
+		// Rechecked above. Fixed subcommand and flags, no shell or PATH search.
 		cmd := exec.CommandContext(ctx, resolved, args...)
 		cmd.WaitDelay = time.Second
 		cmd.Stdin = bytes.NewReader(req.Source)
@@ -53,17 +65,51 @@ func skyPlanner(binary string) (recipestar.RuleDepPlanner, error) {
 		cmd.Stdout = &out
 		err = cmd.Run()
 		if ctx.Err() != nil {
-			return empty, fmt.Errorf("Sky preview: %w", ctx.Err())
+			return empty, fmt.Errorf("dependency preview: %w", ctx.Err())
 		}
 		var exit *exec.ExitError
 		if err != nil && !errors.As(err, &exit) {
-			return empty, fmt.Errorf("start Sky preview: %w", err)
+			return empty, fmt.Errorf("start dependency preview: %w", err)
 		}
 		if out.overflow {
-			return empty, errors.New("Sky preview exceeded 64 KiB")
+			return empty, errors.New("dependency preview exceeded 64 KiB")
 		}
 		return decodePreview(req, out.buf.Bytes(), cmd.ProcessState.ExitCode())
 	}, nil
+}
+
+type skyIdentity struct {
+	file   os.FileInfo
+	digest [sha256.Size]byte
+}
+
+// Recipe steps can replace a binary or overwrite it in place. Recheck both
+// identity and bytes before launch. The caller still owns the trust decision.
+func identifySky(path string) (skyIdentity, error) {
+	var id skyIdentity
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return id, errors.New("expected a regular executable")
+	}
+	if found, lookErr := exec.LookPath(path); lookErr != nil || found != path {
+		return id, errors.New("not executable at the exact path")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return id, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		return id, errors.New("executable changed while opening")
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return id, err
+	}
+	copy(id.digest[:], hash.Sum(nil))
+	id.file = opened
+	return id, nil
 }
 
 type skyOutput struct {
@@ -72,7 +118,7 @@ type skyOutput struct {
 }
 
 func (o *skyOutput) Write(p []byte) (int, error) {
-	if len(p) > 65536-o.buf.Len() {
+	if len(p) > skyOutputLimit-o.buf.Len() {
 		o.overflow = true
 		return 0, errors.New("oversized Sky response")
 	}
@@ -107,10 +153,10 @@ func decodePreview(req recipestar.RuleDepRequest, data []byte, code int) (recipe
 		return empty, errors.New("invalid Sky preview response, check that --sky points to a compatible full bundle")
 	}
 	if code != 0 {
-		return empty, fmt.Errorf("Sky preview failed (exit %d, reason %q)", code, r.Reason)
+		return empty, fmt.Errorf("dependency preview failed (exit %d, reason %q)", code, r.Reason)
 	}
 	if r.Path != req.Path || r.Before != skyDigest(req.Source) {
-		return empty, errors.New("Sky preview did not match the BUILD snapshot")
+		return empty, errors.New("dependency preview did not match the BUILD snapshot")
 	}
 	plan := recipestar.RuleDepPlan{Path: req.Path}
 	if r.Status == "unchanged" && r.Reason == "already_absent" && len(r.Edits) == 0 && r.Before == r.After {
@@ -125,7 +171,7 @@ func decodePreview(req recipestar.RuleDepRequest, data []byte, code int) (recipe
 	}
 	after := append(bytes.Clone(req.Source[:*d.Start]), req.Source[*d.End:]...)
 	if skyDigest(after) != r.After {
-		return empty, errors.New("Sky result digest mismatch")
+		return empty, errors.New("dependency result digest mismatch")
 	}
 	plan.Delete = &recipestar.ByteRange{Start: *d.Start, End: *d.End}
 	return plan, nil

@@ -426,7 +426,7 @@ func docRemoveRuleDep() BuiltinDoc {
 			"Bazelbump applies and tracks the change. The operation does not determine whether the dependency is needed.",
 		},
 		Example: `remove_rule_dep(target="//app:lib", label=":util", branch=":linux")`,
-		SeeAlso: []string{"remove_bazel_dep"},
+		SeeAlso: []string{docRemoveBazelDep().Name},
 	}
 }
 

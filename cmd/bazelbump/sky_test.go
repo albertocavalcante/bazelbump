@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -126,4 +127,44 @@ func TestSkyProtocol(t *testing.T) {
 	if _, err := run(r, 3); err == nil || !strings.Contains(fmt.Sprint(err), "protected") {
 		t.Fatalf("refusal reason: %v", err)
 	}
+}
+
+func TestSkyExecutableIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX execute permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sky")
+	const original = "planner"
+	write(t, dir, "sky", original)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := skyPlanner(path); err == nil {
+		t.Fatal("accepted a non-executable planner")
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := skyPlanner(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		if _, err := plan(recipestar.RuleDepRequest{ProjectPath: dir}); err == nil || !strings.Contains(err.Error(), "executable changed") {
+			t.Fatalf("changed program: %v", err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(original), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
