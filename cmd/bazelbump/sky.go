@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	skyEditCommand = "edit"
-	skyTimeout     = 30 * time.Second
-	skyOutputLimit = 64 << 10
+	skyEditCommand     = "edit"
+	skyRemoveOperation = "remove"
+	skyTimeout         = 30 * time.Second
+	skyOutputLimit     = 64 << 10
 )
 
 // Only a caller-selected executable may receive a snapshot. Do not search
@@ -45,7 +46,7 @@ func skyPlanner(binary string) (recipestar.RuleDepPlanner, error) {
 		if err != nil {
 			return empty, err
 		}
-		args := []string{skyEditCommand, "remove", "deps", "--workspace", root, "--target", req.Target, "--label", req.Label, "--stdin", "--output=json"}
+		args := []string{skyEditCommand, skyRemoveOperation, "deps", "--workspace", root, "--target", req.Target, "--label", req.Label, "--stdin", "--output=json"}
 		if req.Direct {
 			args = append(args, "--direct")
 		} else {
@@ -149,7 +150,7 @@ func skyDigest(src []byte) string { return fmt.Sprintf("%x", sha256.Sum256(src))
 func decodePreview(req recipestar.RuleDepRequest, data []byte, code int) (recipestar.RuleDepPlan, error) {
 	var empty recipestar.RuleDepPlan
 	var r skyPreview
-	if err := json.Unmarshal(data, &r); err != nil || r.Schema != "sky.edit.result.v1" || r.Operation != "remove" || r.Scope != "bazel" || r.Exit == nil || *r.Exit != code || r.Edits == nil {
+	if err := json.Unmarshal(data, &r); err != nil || r.Schema != "sky.edit.result.v1" || r.Operation != skyRemoveOperation || r.Scope != "bazel" || r.Exit == nil || *r.Exit != code || r.Edits == nil {
 		return empty, errors.New("invalid Sky preview response, check that --sky points to a compatible full bundle")
 	}
 	if code != 0 {
