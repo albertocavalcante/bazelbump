@@ -867,6 +867,8 @@ func TestOrphanedRunCutoff(t *testing.T) {
 		status, want RunStatus
 	}{
 		{"old east", "2026-01-01 19:00:00 +0900 JST m=+1.0", RunStatusRunning, RunStatusInterrupted},
+		{"old Kathmandu", "2026-01-01 15:45:00 +0545 +0545 m=+1.0", RunStatusRunning, RunStatusInterrupted},
+		{"recent Kathmandu", "2026-01-01 16:45:00.000000001 +0545 +0545", RunStatusRunning, RunStatusRunning},
 		{"recent west", "2026-01-01 03:30:00 -0800 PST", RunStatusRunning, RunStatusRunning},
 		{"at cutoff", "2026-01-01 11:00:00", RunStatusRunning, RunStatusInterrupted},
 		{"just before", "2026-01-01T10:59:59.999999999Z", RunStatusRunning, RunStatusInterrupted},
@@ -883,9 +885,19 @@ func TestOrphanedRunCutoff(t *testing.T) {
 	if n, err := mgr.MarkOrphanedRunsInterrupted(-time.Second); err == nil || n != 0 {
 		t.Fatalf("negative timeout interrupted %d runs: %v", n, err)
 	}
-	affected, err := m.interruptExpiredRuns(now, timeout)
-	if err != nil || affected != 3 {
-		t.Fatalf("interrupted %d runs, want 3: %v", affected, err)
+	affected, err := m.interruptExpiredRuns(now.In(time.FixedZone("+0545", 5*3600+45*60)), timeout)
+	if err != nil || affected != 4 {
+		t.Fatalf("interrupted %d runs, want 4: %v", affected, err)
+	}
+	var stored string
+	if err := m.db.QueryRow("SELECT CAST(completed_at AS TEXT) FROM runs WHERE id = 'old Kathmandu'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "2026-01-01T12:00:00.25Z" {
+		t.Errorf("stored completion = %q", stored)
+	}
+	if runs, err := mgr.ListRuns(ListRunsOptions{}); err != nil || len(runs) != len(cases) {
+		t.Fatalf("listed %d runs, want %d: %v", len(runs), len(cases), err)
 	}
 	for _, tc := range cases {
 		run, err := mgr.GetRun(tc.id)
