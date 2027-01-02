@@ -6,6 +6,7 @@ package starlark
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -148,6 +149,9 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, e
 		if err != nil {
 			return "", nil, err
 		}
+		if info.Mode().Perm()&0200 == 0 {
+			return "", nil, fmt.Errorf("refuse read-only BUILD file at %s", file)
+		}
 		if !info.Mode().IsRegular() || info.Size() > ruleDepLimit {
 			return "", nil, fmt.Errorf("expected regular BUILD file up to 4 MiB at %s", file)
 		}
@@ -160,7 +164,8 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, e
 		".bazelignore", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel",
 	} {
 		change := c.preview[filepath.Join(c.ProjectPath, name)]
-		if change != nil && (change.Created || change.deleted || name == ".bazelignore" || name == "REPO.bazel") {
+		alternate := (path.Base(name) == "BUILD" || path.Base(name) == "BUILD.bazel") && name != file
+		if change != nil && (alternate || change.Created || change.deleted || name == ".bazelignore" || name == "REPO.bazel") {
 			return "", nil, fmt.Errorf("cannot plan after a repository layout or policy change to %s", name)
 		}
 	}
@@ -178,6 +183,46 @@ func readRuleDepFile(root *os.Root, name string, info os.FileInfo) ([]byte, erro
 		return nil, fmt.Errorf("BUILD file changed while opening %s", name)
 	}
 	return io.ReadAll(io.LimitReader(f, ruleDepLimit+1))
+}
+
+// Repository ownership depends on marker presence and on the contents of
+// exclusion files. Do not publish a decision after those inputs change.
+type ruleDepPolicy struct {
+	markers      [5]bool
+	ignore, repo [sha256.Size]byte
+}
+
+func policySnapshot(root *os.Root) (ruleDepPolicy, error) {
+	var p ruleDepPolicy
+	for i, name := range []string{".bazelignore", "REPO.bazel", "MODULE.bazel", "WORKSPACE.bazel", "WORKSPACE"} {
+		st, err := root.Lstat(name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return p, err
+		}
+		if !st.Mode().IsRegular() {
+			return p, fmt.Errorf("expected regular policy file %s", name)
+		}
+		p.markers[i] = true
+		if name != ".bazelignore" && name != "REPO.bazel" {
+			continue
+		}
+		data, err := readRuleDepFile(root, name, st)
+		if err != nil {
+			return p, err
+		}
+		if len(data) > ruleDepLimit {
+			return p, fmt.Errorf("policy file %s exceeds 4 MiB", name)
+		}
+		if name == ".bazelignore" {
+			p.ignore = sha256.Sum256(data)
+		} else {
+			p.repo = sha256.Sum256(data)
+		}
+	}
+	return p, nil
 }
 
 func (e *Executor) opRemoveRuleDep(ctx *Context, op *removeRuleDepOp) ([]*FileChange, error) {
@@ -206,6 +251,10 @@ func (e *Executor) opRemoveRuleDep(ctx *Context, op *removeRuleDepOp) ([]*FileCh
 	if len(src) > ruleDepLimit || !utf8.Valid(src) {
 		return nil, fmt.Errorf("expected UTF-8 BUILD file up to 4 MiB at %s", name)
 	}
+	policy, err := policySnapshot(root)
+	if err != nil {
+		return nil, err
+	}
 	plan, err := e.planRuleDep(RuleDepRequest{
 		ProjectPath: ctx.ProjectPath, Path: name, Target: op.target, Label: op.label,
 		Branch: op.branch, Direct: op.branch == "", Source: bytes.Clone(src),
@@ -218,6 +267,13 @@ func (e *Executor) opRemoveRuleDep(ctx *Context, op *removeRuleDepOp) ([]*FileCh
 	}
 	// Check even an absence result against the source used by the planner.
 	check := func() error {
+		fresh, err := policySnapshot(root)
+		if err != nil {
+			return err
+		}
+		if policy != fresh {
+			return errors.New("repository policy changed while planning")
+		}
 		current, st, err := ctx.ruleDepFile(root, op.pkg)
 		if err != nil {
 			return err

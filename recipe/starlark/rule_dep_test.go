@@ -105,6 +105,9 @@ func TestRemoveRuleDepDirect(t *testing.T) {
 		{"stale", valid},
 		{"changed during tracking", valid},
 		{"track failed", valid},
+		{"changed ignore", valid},
+		{"changed policy", valid},
+		{"read-only", valid},
 		{"rollback", valid},
 		{"wrong path", RuleDepPlan{Path: "BUILD", Delete: valid.Delete}},
 		{"negative", RuleDepPlan{Path: valid.Path, Delete: &ByteRange{-1, 1}}},
@@ -118,6 +121,11 @@ func TestRemoveRuleDepDirect(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeRuleFile(t, file, before)
+			if tc.name == "read-only" {
+				if err := os.Chmod(file, 0444); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var opts Options
 			opts.PlanRuleDep = func(r RuleDepRequest) (RuleDepPlan, error) {
 				if !r.Direct || r.Branch != "" || r.Path != valid.Path {
@@ -133,6 +141,12 @@ func TestRemoveRuleDepDirect(t *testing.T) {
 			}
 			opts.Tracker = ruleDepTracker(func(path string) error {
 				switch tc.name {
+				case "changed ignore":
+					writeRuleFile(t, filepath.Join(dir, ".bazelignore"), "pkg\n")
+					return nil
+				case "changed policy":
+					writeRuleFile(t, filepath.Join(dir, "REPO.bazel"), "ignore_directories([\"pkg\"])\n")
+					return nil
 				case "track failed":
 					return errors.New("snapshot failed")
 				case "changed during tracking":
@@ -227,5 +241,23 @@ func TestRemoveRuleDepSourceOwnership(t *testing.T) {
 				t.Fatalf("result: %+v", r)
 			}
 		})
+	}
+}
+
+func TestRemoveRuleDepPreviewRejectsModifiedAlternateBuild(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "pkg"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeRuleFile(t, filepath.Join(dir, "pkg", "BUILD"), "original")
+	writeRuleFile(t, filepath.Join(dir, "template"), "X")
+	opts := Options{DryRun: true, PlanRuleDep: func(r RuleDepRequest) (RuleDepPlan, error) {
+		t.Fatal("ambiguous file sent to planner")
+		return RuleDepPlan{}, nil
+	}}
+	r := runRuleDep(t, dir, `copy_file(src="template",dst="pkg/BUILD.bazel"),
+ replace_text(old="X", new="Y",files=["BUILD.bazel"]),`+removeDirect, opts)
+	if r.Success || r.Error == nil || !strings.Contains(r.Error.Error(), "layout") {
+		t.Fatalf("unexpected result: %+v", r)
 	}
 }
