@@ -1496,6 +1496,7 @@ recipe's steps. Always run with --dry-run first to preview changes.
   --dry-run              Preview from the start without writing checkpoints (incompatible with resume)
   --path                 Path to project directory (default: current directory)
   --step                 Run only a specific step (by ID)
+  --sky PATH             Trust this absolute full Sky executable for remove_rule_dep previews
   --verbose              Show verbose output
   --json                 Output results as JSON (machine-readable)
   --no-color             Disable colored output
@@ -1572,6 +1573,7 @@ recipe's steps. Always run with --dry-run first to preview changes.
 			color(colorBold, "Capability System:"))
 	}
 
+	skyPath := fs.String("sky", "", "Absolute path to the full Sky binary")
 	dryRun := fs.Bool("dry-run", false, "Show what would change without applying")
 	projectPath := fs.String("path", ".", "Path to project directory")
 	stepID := fs.String("step", "", "Run only a specific step")
@@ -1612,8 +1614,13 @@ recipe's steps. Always run with --dry-run first to preview changes.
 		progressMode:       *progressMode,
 	}
 
+	if *skyPath != "" && (*resume || *resumeRun != "") {
+		return fmt.Errorf("--sky cannot resume a previous run")
+	}
+
 	// Build capability options
 	capOpts := &capabilityOptions{
+		skyPath: *skyPath,
 		approve: *approve,
 		trust:   *trust,
 		allow:   *allow,
@@ -1628,6 +1635,9 @@ recipe's steps. Always run with --dry-run first to preview changes.
 	}
 
 	// Fall back to built-in Go recipes
+	if *skyPath != "" {
+		return fmt.Errorf("--sky requires a Starlark recipe")
+	}
 	engine := recipe.NewEngine()
 
 	// Verify recipe exists in built-in recipes
@@ -2126,6 +2136,7 @@ type starlarkStateOptions struct {
 
 // capabilityOptions holds capability-related flags.
 type capabilityOptions struct {
+	skyPath string
 	approve bool   // Auto-approve declared capabilities
 	trust   bool   // Trust all capabilities
 	allow   string // Comma-separated list of capabilities to allow
@@ -2183,6 +2194,13 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		Verbose: verbose,
 		StepID:  stepID,
 		Output:  diagnostics,
+	}
+
+	if capOpts != nil && capOpts.skyPath != "" {
+		baseOpts.PlanRuleDep, err = skyPlanner(capOpts.skyPath)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Build executor options for state management

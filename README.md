@@ -117,6 +117,40 @@ recipe(
 )
 ```
 
+### Remove a dependency from one select arm
+
+If the same dependency appears under Linux and the default condition, you
+can remove just the Linux occurrence. Save this recipe as `remove.star`
+in the workspace root.
+
+```starlark
+recipe(
+    name = "remove",
+    version = "1",
+    steps = [
+        edit(id = "once", operations = [
+            remove_rule_dep(target = "//:app", label = ":both", branch = ":linux"),
+        ]),
+    ],
+)
+```
+
+```bash
+bazelbump recipe run --sky /absolute/path/to/sky --dry-run --json ./remove.star
+```
+
+Use a trusted [Sky](https://github.com/albertocavalcante/sky) full bundle
+that supports `sky edit remove deps --stdin`. Even in a dry run, the program
+receives the current BUILD contents and has your account's permissions.
+Check that the diff removes only the intended label. Omit `--dry-run` to
+recompute the edit and let bazelbump apply it. Run the affected tests.
+
+This operation supports local labels in a literal `java_library` dependency
+list. Use `direct = True` instead of `branch` for an unconditional list.
+A missing member leaves the list unchanged. You decide whether the dependency
+is needed. The command does not save an approved plan or support resuming
+with `--sky`.
+
 See [Recipes Documentation](docs/user/recipes.md) for more.
 
 ## Documentation
