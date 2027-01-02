@@ -58,6 +58,7 @@ func AllBuiltinDocs() []BuiltinDoc {
 		docEnsureLoad(),
 		docEnsureLoadForDetected(),
 		docRemoveLoad(),
+		docRemoveRuleDep(),
 
 		// Operations - MODULE.bazel
 		docEnsureBazelDep(),
@@ -405,6 +406,27 @@ func docEnsureLoadForDetected() BuiltinDoc {
     mapping = {"my_rule": "@my_rules//:defs.bzl"},
 )`,
 		SeeAlso: []string{"scan", "ensure_load"},
+	}
+}
+
+func docRemoveRuleDep() BuiltinDoc {
+	return BuiltinDoc{
+		Name: "remove_rule_dep", Category: "operation",
+		Signature:   "remove_rule_dep(target, label, branch=..., direct=...)",
+		Description: "Remove one local dependency from a java_library BUILD declaration",
+		Args: []ArgDoc{
+			{Name: "target", Type: "str", Required: true, Description: "Local //pkg:name of the declaration"},
+			{Name: "label", Type: "str", Required: true, Description: "Dependency :name or //pkg:name"},
+			{Name: "branch", Type: "str", Description: "Choose one select arm"},
+			{Name: "direct", Type: "bool", Description: "True for the unconditional list"},
+		},
+		Behavior: []string{
+			"Pass exactly one of branch or direct=True. An absent member is unchanged.",
+			"Pass --sky /absolute/path/to/sky to recipe run. The trusted full bundle receives BUILD contents, including in dry runs.",
+			"Bazelbump applies and tracks the change. The operation does not determine whether the dependency is needed.",
+		},
+		Example: `remove_rule_dep(target="//app:lib", label=":util", branch=":linux")`,
+		SeeAlso: []string{docRemoveBazelDep().Name},
 	}
 }
 
