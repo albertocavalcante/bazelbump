@@ -1932,7 +1932,10 @@ func (e *Executor) executeCustomScan(ctx *Context, scan *ScanStep) (*ScanResult,
 	starlarkCtx := makeStarlarkContext(ctx)
 
 	// Call the custom function
-	thread := &starlark.Thread{Name: "custom_scan"}
+	thread, err := ctx.callbackThread("custom_scan")
+	if err != nil {
+		return nil, err
+	}
 	result, err := starlark.Call(thread, callable, starlark.Tuple{starlarkCtx}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("custom scan function failed: %w", err)
@@ -1953,7 +1956,10 @@ func (e *Executor) executeCustomEdit(ctx *Context, edit *EditStep) ([]*FileChang
 	starlarkCtx := makeStarlarkContext(ctx)
 
 	// Call the custom function
-	thread := &starlark.Thread{Name: "custom_edit"}
+	thread, err := ctx.callbackThread("custom_edit")
+	if err != nil {
+		return nil, err
+	}
 	result, err := starlark.Call(thread, callable, starlark.Tuple{starlarkCtx}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("custom operations function failed: %w", err)
