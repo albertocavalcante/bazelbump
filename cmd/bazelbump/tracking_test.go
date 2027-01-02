@@ -269,6 +269,12 @@ func TestDryRunLeavesNoRecipeState(t *testing.T) {
 	if err := runRecipeRun(append(args, "touch")); err != nil {
 		t.Fatal(err)
 	}
+	for mode, want := range map[string]string{"terminal": "Starting run", "json": `"event":"file_changed"`} {
+		out := recipeOutput(t, []string{"--dry-run", "--path", dir, "--progress=" + mode, "touch"})
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s progress in %s", mode, out)
+		}
+	}
 	for _, flag := range []string{"--resume", "--resume-run=missing"} {
 		if err := runRecipeRun(append(args, flag, "touch")); err == nil || !strings.Contains(err.Error(), "--dry-run") {
 			t.Errorf("expected dry run rejection for %s, got %v", flag, err)
@@ -281,4 +287,26 @@ func TestDryRunLeavesNoRecipeState(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "new.txt")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("copy created during preview: %v", err)
 	}
+}
+
+func recipeOutput(t *testing.T, args []string) string {
+	t.Helper()
+	dst, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Stdout
+	os.Stdout = dst
+	defer func() { os.Stdout = prev }()
+	if err := runRecipeRun(args); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(dst.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

@@ -2249,6 +2249,16 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		}
 	}
 
+	// An explicitly requested reporter can run without a state database.
+	if dryRun && stateOpts != nil {
+		switch stateOpts.progressMode {
+		case "terminal":
+			execOpts = append(execOpts, recipestar.WithProgressReporter(newTerminalProgressReporter(verbose)))
+		case "json":
+			execOpts = append(execOpts, recipestar.WithProgressReporter(newJSONProgressReporter()))
+		}
+	}
+
 	// A resumed run is recorded on its own, so say how to undo the first part.
 	if stateOpts != nil && (stateOpts.resume || stateOpts.resumeRun != "") && !dryRun {
 		fmt.Fprint(os.Stderr, resumedUndoNote(projectPath, recipe.Name))
