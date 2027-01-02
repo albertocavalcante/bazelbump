@@ -279,6 +279,9 @@ func (e *ExecutorWithState) executeWithState(recipe *Recipe, opts Options, execC
 		return nil, fmt.Errorf("failed to sort steps: %w", err)
 	}
 
+	ctx := execCtx.toBaseContext()
+	defer ctx.finishPreview(result)
+
 	// Execute steps in order
 	for i, step := range sortedSteps {
 		// Check for cancellation
@@ -325,7 +328,6 @@ func (e *ExecutorWithState) executeWithState(recipe *Recipe, opts Options, execC
 		}
 
 		// Execute step
-		ctx := execCtx.toBaseContext()
 		stepResult := e.executeStepWithState(ctx, step, execCtx)
 		result.StepResults = append(result.StepResults, stepResult)
 		result.StepsRun++

@@ -212,8 +212,8 @@ type baseOperation struct {
 	Type string
 }
 
-func (b *baseOperation) GetType() string   { return b.Type }
-func (b *baseOperation) operationMarker()  {}
+func (b *baseOperation) GetType() string  { return b.Type }
+func (b *baseOperation) operationMarker() {}
 
 // EnsureLoadOp adds a load statement to BUILD files if not already present.
 type EnsureLoadOp struct {
@@ -476,6 +476,8 @@ type FileTracker interface {
 // Context holds runtime state during recipe execution.
 // The ctx object is available to dynamic operations in Starlark.
 type Context struct {
+	preview map[string]*FileChange
+
 	// ProjectPath is the root directory of the project being migrated.
 	ProjectPath string
 
@@ -513,6 +515,8 @@ func (c *Context) TrackFile(path string) error {
 
 // FileChange records a modification to a file.
 type FileChange struct {
+	deleted, command bool
+
 	// Path is the absolute path to the modified file.
 	Path string
 

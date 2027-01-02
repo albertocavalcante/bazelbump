@@ -482,6 +482,8 @@ func (e *Executor) execute(recipe *Recipe, opts Options) (*Result, error) {
 		Changes:     make([]*FileChange, 0),
 	}
 
+	defer ctx.finishPreview(result)
+
 	// Get topologically sorted steps
 	sortedSteps, err := e.topologicalSort(recipe.Steps)
 	if err != nil {
@@ -667,30 +669,7 @@ func (e *Executor) executeScan(ctx *Context, scan *ScanStep) (*ScanResult, error
 	}
 
 	// Find matching files
-	var matchingFiles []string
-	err := filepath.Walk(ctx.ProjectPath, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if info.IsDir() {
-			// Skip hidden directories (except project root)
-			if strings.HasPrefix(info.Name(), ".") && path != ctx.ProjectPath {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		// Check if file matches any pattern
-		base := filepath.Base(path)
-		for _, pattern := range scan.FilePatterns {
-			matched, _ := filepath.Match(pattern, base)
-			if matched {
-				matchingFiles = append(matchingFiles, path)
-				break
-			}
-		}
-		return nil
-	})
+	matchingFiles, err := ctx.matchingFiles(scan.FilePatterns, true)
 	if err != nil {
 		return nil, err
 	}
@@ -701,7 +680,7 @@ func (e *Executor) executeScan(ctx *Context, scan *ScanStep) (*ScanResult, error
 	familiesFound := make(map[string]bool)
 
 	for _, file := range matchingFiles {
-		matches, err := e.scanFile(file, patterns)
+		matches, err := ctx.scanFile(file, patterns)
 		if err != nil {
 			return nil, fmt.Errorf("scanning %s: %w", file, err)
 		}
@@ -741,8 +720,8 @@ func (e *Executor) executeScan(ctx *Context, scan *ScanStep) (*ScanResult, error
 }
 
 // scanFile scans a single file for pattern matches.
-func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, error) {
-	src, err := os.ReadFile(path)
+func (ctx *Context) scanFile(path string, patterns []*regexp.Regexp) ([]Match, error) {
+	src, err := ctx.readFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -780,7 +759,7 @@ func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, er
 			}
 
 			// Determine family from known mappings
-			match.Family = e.getRuleFamily(ruleName)
+			match.Family = getRuleFamily(ruleName)
 
 			matches = append(matches, match)
 		}
@@ -790,7 +769,7 @@ func (e *Executor) scanFile(path string, patterns []*regexp.Regexp) ([]Match, er
 }
 
 // getRuleFamily returns the rule family for a known rule.
-func (e *Executor) getRuleFamily(rule string) string {
+func getRuleFamily(rule string) string {
 	families := map[string]string{
 		"sh_binary":          "shell",
 		"sh_test":            "shell",
@@ -838,6 +817,12 @@ func (e *Executor) executeEdit(ctx *Context, edit *EditStep) ([]*FileChange, err
 
 // executeOperation runs a single edit operation.
 func (e *Executor) executeOperation(ctx *Context, op Operation) ([]*FileChange, error) {
+	changes, err := e.dispatchOperation(ctx, op)
+	ctx.record(changes)
+	return changes, err
+}
+
+func (e *Executor) dispatchOperation(ctx *Context, op Operation) ([]*FileChange, error) {
 	switch o := op.(type) {
 	case *EnsureLoadOp:
 		return e.opEnsureLoad(ctx, o)
@@ -870,15 +855,6 @@ func (e *Executor) executeOperation(ctx *Context, op Operation) ([]*FileChange, 
 	}
 }
 
-// skipStateDir keeps edits out of bazelbump's own directory, which holds the
-// backups that undo restores.
-func skipStateDir(info os.FileInfo) error {
-	if info.Name() == ".bazelbump" {
-		return filepath.SkipDir
-	}
-	return nil
-}
-
 // opEnsureLoad ensures a load statement exists for a rule.
 func (e *Executor) opEnsureLoad(ctx *Context, op *EnsureLoadOp) ([]*FileChange, error) {
 	if op.Rule == "" || op.LoadFrom == "" {
@@ -890,20 +866,8 @@ func (e *Executor) opEnsureLoad(ctx *Context, op *EnsureLoadOp) ([]*FileChange, 
 	if op.File != "" {
 		files = []string{filepath.Join(ctx.ProjectPath, op.File)}
 	} else {
-		// Find all BUILD files
-		err := filepath.Walk(ctx.ProjectPath, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if info.IsDir() {
-				return skipStateDir(info)
-			}
-			base := filepath.Base(path)
-			if base == "BUILD" || base == "BUILD.bazel" {
-				files = append(files, path)
-			}
-			return nil
-		})
+		var err error
+		files, err = ctx.matchingFiles([]string{"BUILD", "BUILD.bazel"}, false)
 		if err != nil {
 			return nil, err
 		}
@@ -962,19 +926,8 @@ func (e *Executor) opRemoveLoad(ctx *Context, op *RemoveLoadOp) ([]*FileChange, 
 	if op.File != "" {
 		files = []string{filepath.Join(ctx.ProjectPath, op.File)}
 	} else {
-		err := filepath.Walk(ctx.ProjectPath, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if info.IsDir() {
-				return skipStateDir(info)
-			}
-			base := filepath.Base(path)
-			if base == "BUILD" || base == "BUILD.bazel" {
-				files = append(files, path)
-			}
-			return nil
-		})
+		var err error
+		files, err = ctx.matchingFiles([]string{"BUILD", "BUILD.bazel"}, false)
 		if err != nil {
 			return nil, err
 		}
@@ -997,7 +950,7 @@ func (e *Executor) opRemoveLoad(ctx *Context, op *RemoveLoadOp) ([]*FileChange, 
 // removeLoadFromFile removes a rule from load statements in a file.
 // Uses AST-based transformation to correctly handle multi-line load statements.
 func (e *Executor) removeLoadFromFile(ctx *Context, file, rule string) (*FileChange, error) {
-	content, err := os.ReadFile(file)
+	content, err := ctx.readFile(file)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1055,7 +1008,7 @@ func (e *Executor) removeLoadFromFile(ctx *Context, file, rule string) (*FileCha
 // ensureLoadInFile adds a load statement to a file if needed.
 // Uses AST-based transformation to correctly handle multi-line load statements.
 func (e *Executor) ensureLoadInFile(ctx *Context, file, rule, loadFrom string) (*FileChange, error) {
-	content, err := os.ReadFile(file)
+	content, err := ctx.readFile(file)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1122,7 +1075,7 @@ func (e *Executor) ensureLoadInFile(ctx *Context, file, rule, loadFrom string) (
 // ensureLoadsForMatches adds load statements for all matches in a file.
 // Uses AST-based transformation to correctly handle multi-line load statements.
 func (e *Executor) ensureLoadsForMatches(ctx *Context, file string, matches []Match) (*FileChange, error) {
-	content, err := os.ReadFile(file)
+	content, err := ctx.readFile(file)
 	if err != nil {
 		return nil, err
 	}
@@ -1238,7 +1191,7 @@ func (e *Executor) getRuleLoadPath(rule string) string {
 func (e *Executor) opEnsureBazelDep(ctx *Context, op *EnsureBazelDepOp) ([]*FileChange, error) {
 	modulePath := filepath.Join(ctx.ProjectPath, "MODULE.bazel")
 
-	content, err := os.ReadFile(modulePath)
+	content, err := ctx.readFile(modulePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil // No MODULE.bazel, skip
@@ -1282,7 +1235,7 @@ func warnNoBazelDep(name string) {
 func (e *Executor) opUpdateBazelDep(ctx *Context, op *UpdateBazelDepOp) ([]*FileChange, error) {
 	modulePath := filepath.Join(ctx.ProjectPath, "MODULE.bazel")
 
-	content, err := os.ReadFile(modulePath)
+	content, err := ctx.readFile(modulePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil // No MODULE.bazel, skip
@@ -1325,7 +1278,7 @@ func (e *Executor) opUpdateBazelDep(ctx *Context, op *UpdateBazelDepOp) ([]*File
 func (e *Executor) opRemoveBazelDep(ctx *Context, op *RemoveBazelDepOp) ([]*FileChange, error) {
 	modulePath := filepath.Join(ctx.ProjectPath, "MODULE.bazel")
 
-	content, err := os.ReadFile(modulePath)
+	content, err := ctx.readFile(modulePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1373,7 +1326,7 @@ func (e *Executor) opRemoveFlag(ctx *Context, op *RemoveFlagOp) ([]*FileChange, 
 	}
 	filePath := filepath.Join(ctx.ProjectPath, file)
 
-	content, err := os.ReadFile(filePath)
+	content, err := ctx.readFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1414,7 +1367,7 @@ func (e *Executor) opReplaceFlag(ctx *Context, op *ReplaceFlagOp) ([]*FileChange
 	}
 	filePath := filepath.Join(ctx.ProjectPath, file)
 
-	content, err := os.ReadFile(filePath)
+	content, err := ctx.readFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -1455,7 +1408,7 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 	}
 	filePath := filepath.Join(ctx.ProjectPath, file)
 
-	content, err := os.ReadFile(filePath)
+	content, err := ctx.readFile(filePath)
 	created := os.IsNotExist(err)
 	if err != nil {
 		if created {
@@ -1493,28 +1446,10 @@ func (e *Executor) opEnsureFlag(ctx *Context, op *EnsureFlagOp) ([]*FileChange, 
 
 // opReplaceText replaces text in files.
 func (e *Executor) opReplaceText(ctx *Context, op *ReplaceTextOp) ([]*FileChange, error) {
-	var files []string
-
-	// Find files matching patterns
-	for _, pattern := range op.FilePatterns {
-		err := filepath.Walk(ctx.ProjectPath, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			if info.IsDir() {
-				return skipStateDir(info)
-			}
-			matched, _ := filepath.Match(pattern, filepath.Base(path))
-			if matched {
-				files = append(files, path)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
+	files, err := ctx.matchingFiles(op.FilePatterns, false)
+	if err != nil {
+		return nil, err
 	}
-
 	var changes []*FileChange
 	for _, file := range files {
 		change, err := e.replaceTextInFile(ctx, file, op)
@@ -1531,7 +1466,7 @@ func (e *Executor) opReplaceText(ctx *Context, op *ReplaceTextOp) ([]*FileChange
 
 // replaceTextInFile replaces text in a single file.
 func (e *Executor) replaceTextInFile(ctx *Context, file string, op *ReplaceTextOp) (*FileChange, error) {
-	content, err := os.ReadFile(file)
+	content, err := ctx.readFile(file)
 	if err != nil {
 		return nil, err
 	}
@@ -1576,12 +1511,12 @@ func (e *Executor) opCopyFile(ctx *Context, op *CopyFileOp) ([]*FileChange, erro
 	src := filepath.Join(ctx.ProjectPath, op.Src)
 	dst := filepath.Join(ctx.ProjectPath, op.Dst)
 
-	content, err := os.ReadFile(src)
+	content, err := ctx.readFile(src)
 	if err != nil {
 		return nil, fmt.Errorf("copy source %s: %w", op.Src, err)
 	}
 
-	old, err := os.ReadFile(dst)
+	old, err := ctx.readFile(dst)
 	created := os.IsNotExist(err)
 	if err != nil && !created {
 		return nil, fmt.Errorf("copy destination %s: %w", op.Dst, err)
@@ -1614,7 +1549,7 @@ func (e *Executor) opDeleteFile(ctx *Context, op *DeleteFileOp) ([]*FileChange, 
 
 	// Path can be a glob pattern
 	if strings.Contains(op.Path, "*") {
-		matches, _ := filepath.Glob(filepath.Join(ctx.ProjectPath, op.Path))
+		matches := ctx.glob(filepath.Join(ctx.ProjectPath, op.Path))
 		files = append(files, matches...)
 	} else {
 		files = []string{filepath.Join(ctx.ProjectPath, op.Path)}
@@ -1622,7 +1557,7 @@ func (e *Executor) opDeleteFile(ctx *Context, op *DeleteFileOp) ([]*FileChange, 
 
 	var changes []*FileChange
 	for _, file := range files {
-		content, err := os.ReadFile(file)
+		content, err := ctx.readFile(file)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -1630,15 +1565,20 @@ func (e *Executor) opDeleteFile(ctx *Context, op *DeleteFileOp) ([]*FileChange, 
 			return changes, err
 		}
 
-		info, err := os.Stat(file)
-		if err != nil {
-			return changes, err
+		var mode os.FileMode
+		if !ctx.DryRun {
+			info, err := os.Stat(file)
+			if err != nil {
+				return changes, err
+			}
+			mode = info.Mode().Perm()
 		}
 
 		change := &FileChange{
 			Path:        file,
 			OldContent:  content,
-			Mode:        info.Mode().Perm(),
+			Mode:        mode,
+			deleted:     true,
 			NewContent:  nil,
 			Description: fmt.Sprintf("Delete %s", filepath.Base(file)),
 		}
@@ -1714,6 +1654,7 @@ func (e *Executor) opRunCommand(ctx *Context, op *RunCommandOp) ([]*FileChange, 
 		}
 		// Return a pseudo-change showing the command
 		change := &FileChange{
+			command:     true,
 			Path:        "(command)",
 			Description: fmt.Sprintf("%s: %s", desc, truncateCommand(op.Command, 100)),
 		}
