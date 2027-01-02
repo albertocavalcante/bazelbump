@@ -4,6 +4,7 @@
 package starlark
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -188,5 +189,47 @@ func TestComputeSummary(t *testing.T) {
 	}
 	if summary.LinesAdded != 2 {
 		t.Errorf("expected 2 lines added, got %d", summary.LinesAdded)
+	}
+}
+
+func TestLargePreview(t *testing.T) {
+	const lines = 20000
+	half := strings.Repeat("same\n", lines)
+	before := []byte(half + "old\n" + half)
+	after := []byte(half + "new\n" + half)
+	for _, tt := range []struct {
+		name                  string
+		old, next             []byte
+		start, removed, added int
+	}{
+		{"middle", before, after, lines + 1, 1, 1},
+		{"unchanged", before, before, 0, 0, 0},
+		{"prefix", before, append([]byte("added\n"), before...), 1, 0, 1},
+		{"suffix", append(append([]byte{}, before...), []byte("removed\n")...), before, 2*lines + 2, 1, 0},
+		{"all", []byte(half), []byte(strings.Repeat("new\n", lines)), 1, lines, lines},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := ComputeHunks(tt.old, tt.next)
+			if tt.start == 0 {
+				if len(h) != 0 {
+					t.Fatalf("got %d hunks", len(h))
+				}
+				return
+			}
+			if len(h) != 1 || h[0].OldStart != tt.start || h[0].NewStart != tt.start || h[0].OldCount != tt.removed || h[0].NewCount != tt.added {
+				t.Fatalf("unexpected alignment (%d hunks)", len(h))
+			}
+			orig := splitLines(tt.old)
+			result := append([]string{}, orig[:tt.start-1]...)
+			for _, line := range h[0].Lines {
+				if line.Type == "add" {
+					result = append(result, line.Content)
+				}
+			}
+			result = append(result, orig[tt.start-1+tt.removed:]...)
+			if strings.Join(result, "\n") != string(tt.next) {
+				t.Fatal("replaying hunk changed content")
+			}
+		})
 	}
 }
