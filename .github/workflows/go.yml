@@ -10,6 +10,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/go.yml'
+      - 'recipe/starlark/templates/*.star.tmpl'
   pull_request:
     branches: [main]
     paths: *go-inputs
