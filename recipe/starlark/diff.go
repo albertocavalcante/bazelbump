@@ -25,7 +25,7 @@ func splitLines(content []byte) []string {
 	return strings.Split(string(content), "\n")
 }
 
-// computeDiff computes hunks using Myers' diff algorithm (simplified).
+// computeDiff groups an edit script into compact hunks.
 func computeDiff(oldLines, newLines []string) []Hunk {
 	// Compute the edit script using LCS
 	edits := computeEditScript(oldLines, newLines)
@@ -45,6 +45,14 @@ type editOp struct {
 // computeEditScript computes the sequence of edits to transform old to new.
 func computeEditScript(oldLines, newLines []string) []editOp {
 	m, n := len(oldLines), len(newLines)
+
+	// Keep the existing alignment for small inputs. Above this budget,
+	// use a single replacement bounded by the unchanged prefix and suffix.
+	// Divide first so even the size check cannot overflow.
+	const maxCells = 1 << 20
+	if m+1 > maxCells/(n+1) {
+		return replacementScript(oldLines, newLines)
+	}
 
 	// Build LCS table
 	lcs := make([][]int, m+1)
@@ -100,6 +108,34 @@ func computeEditScript(oldLines, newLines []string) []editOp {
 		edits[left], edits[right] = edits[right], edits[left]
 	}
 
+	return edits
+}
+
+// replacementScript trades a potentially larger diff for linear time and
+// space. A single changed line still produces a single-line replacement.
+func replacementScript(oldLines, newLines []string) []editOp {
+	m, n := len(oldLines), len(newLines)
+	first := 0
+	for first < min(m, n) && oldLines[first] == newLines[first] {
+		first++
+	}
+	for m > first && n > first && oldLines[m-1] == newLines[n-1] {
+		m--
+		n--
+	}
+	edits := make([]editOp, 0, len(oldLines)+n-first)
+	for i := 0; i < first; i++ {
+		edits = append(edits, editOp{opType: "equal", oldIdx: i, newIdx: i, content: oldLines[i]})
+	}
+	for i := first; i < m; i++ {
+		edits = append(edits, editOp{opType: "delete", oldIdx: i, content: oldLines[i]})
+	}
+	for j := first; j < n; j++ {
+		edits = append(edits, editOp{opType: "insert", newIdx: j, content: newLines[j]})
+	}
+	for i := m; i < len(oldLines); i++ {
+		edits = append(edits, editOp{opType: "equal", oldIdx: i, newIdx: n + (i - m), content: oldLines[i]})
+	}
 	return edits
 }
 
