@@ -185,6 +185,7 @@ func (i *Interpreter) makeBuiltins() starlark.StringDict {
 		"ensure_load":              starlark.NewBuiltin("ensure_load", i.builtinEnsureLoad),
 		"ensure_load_for_detected": starlark.NewBuiltin("ensure_load_for_detected", i.builtinEnsureLoadForDetected),
 		"remove_load":              starlark.NewBuiltin("remove_load", i.builtinRemoveLoad),
+		"remove_rule_dep":          starlark.NewBuiltin("remove_rule_dep", builtinRemoveRuleDep),
 
 		// Operation functions - MODULE.bazel operations
 		"ensure_bazel_dep": starlark.NewBuiltin("ensure_bazel_dep", i.builtinEnsureBazelDep),
