@@ -54,6 +54,7 @@ type Executor struct {
 	verbose     bool
 	logger      Logger
 	tracker     FileTracker
+	planRuleDep RuleDepPlanner
 }
 
 // NewExecutor creates a new executor for Starlark recipes.
@@ -65,6 +66,7 @@ func NewExecutor(projectPath string, opts Options) *Executor {
 		verbose:     opts.Verbose,
 		logger:      opts.Logger,
 		tracker:     opts.Tracker,
+		planRuleDep: opts.PlanRuleDep,
 	}
 }
 
@@ -79,6 +81,7 @@ func NewExecutorWithInterpreter(projectPath string, opts Options, interp *Interp
 		verbose:     opts.Verbose,
 		logger:      opts.Logger,
 		tracker:     opts.Tracker,
+		planRuleDep: opts.PlanRuleDep,
 	}
 }
 
@@ -91,6 +94,9 @@ type Options struct {
 	StopOnError bool        // Stop on first error (default: true for execution)
 	Logger      Logger      // Logger for output (optional)
 	Tracker     FileTracker // Optional file tracker for undo support
+
+	// PlanRuleDep opts in to remove_rule_dep at executor construction.
+	PlanRuleDep RuleDepPlanner
 }
 
 // Result is the outcome of running a recipe.
@@ -164,16 +170,29 @@ func (e *Executor) Interpret(path string) (*Recipe, error) {
 	return e.interpreter.LoadFile(path)
 }
 
-// ValidateRecipe validates a recipe without executing it.
-// This is the public interface for validation (Phase 2).
-// Returns all validation errors found.
-func (e *Executor) ValidateRecipe(recipe *Recipe) []string {
-	return e.validate(recipe)
+// Before executing any steps, also check the host's planner configuration.
+// Operations produced by callbacks are checked at dispatch.
+func (e *Executor) validate(recipe *Recipe) []string {
+	errs := e.ValidateRecipe(recipe)
+	if e.planRuleDep != nil {
+		return errs
+	}
+	for _, step := range recipe.Steps {
+		edit, ok := step.(*EditStep)
+		if !ok {
+			continue
+		}
+		for _, op := range edit.Operations {
+			if _, needsPlanner := op.(*removeRuleDepOp); needsPlanner {
+				return append(errs, missingRuleDepPlanner)
+			}
+		}
+	}
+	return errs
 }
 
-// validate checks a recipe for errors before execution (Phase 2).
-// Returns ALL validation errors, not just the first one.
-func (e *Executor) validate(recipe *Recipe) []string {
+// ValidateRecipe checks the recipe without requiring a configured planner.
+func (e *Executor) ValidateRecipe(recipe *Recipe) []string {
 	var errors []string
 
 	// Check recipe metadata
@@ -387,6 +406,9 @@ func (e *Executor) validateOperation(opPrefix string, op Operation) []string {
 		if o.Name == "" {
 			errors = append(errors, fmt.Sprintf("%s: remove_bazel_dep requires name", opPrefix))
 		}
+
+	case *removeRuleDepOp:
+		// Labels and selection are checked by the Starlark constructor.
 
 	case *RemoveLoadOp:
 		if o.Rule == "" {
@@ -829,6 +851,8 @@ func (e *Executor) dispatchOperation(ctx *Context, op Operation) ([]*FileChange,
 		return e.opUpdateBazelDep(ctx, o)
 	case *RemoveBazelDepOp:
 		return e.opRemoveBazelDep(ctx, o)
+	case *removeRuleDepOp:
+		return e.opRemoveRuleDep(ctx, o)
 	case *RemoveFlagOp:
 		return e.opRemoveFlag(ctx, o)
 	case *ReplaceFlagOp:
