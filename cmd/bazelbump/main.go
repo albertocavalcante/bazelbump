@@ -2420,6 +2420,8 @@ func isTerminal() bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
+const progressIDLength = 8
+
 // terminalProgressReporter displays progress on a terminal.
 type terminalProgressReporter struct {
 	out     io.Writer
@@ -2427,7 +2429,7 @@ type terminalProgressReporter struct {
 }
 
 func (t *terminalProgressReporter) RunStart(runID, recipeName string) {
-	_, _ = fmt.Fprintf(t.out, "Starting run %s for %s\n", truncateID(runID, 8), recipeName)
+	_, _ = fmt.Fprintf(t.out, "Starting run %s for %s\n", truncateID(runID, progressIDLength), recipeName)
 }
 
 func (t *terminalProgressReporter) RunComplete(runID string, success bool, durationMs int64) {
@@ -2485,7 +2487,7 @@ func (t *terminalProgressReporter) CheckpointCreated(checkpointID string, filesP
 }
 
 func (t *terminalProgressReporter) CheckpointRestored(checkpointID string) {
-	_, _ = fmt.Fprintf(t.out, "Restored from checkpoint %s\n", truncateID(checkpointID, 8))
+	_, _ = fmt.Fprintf(t.out, "Restored from checkpoint %s\n", truncateID(checkpointID, progressIDLength))
 }
 
 func (t *terminalProgressReporter) Info(format string, args ...any) {

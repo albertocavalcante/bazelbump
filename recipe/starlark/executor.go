@@ -1830,13 +1830,14 @@ func formatCommandForDisplay(cmd string) string {
 
 // executeVerify runs a verification command.
 func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
+	const commandPreviewLength = 80
 	if verify.Command == "" {
 		return nil // No command to run
 	}
 
 	if ctx.DryRun {
 		if e.verbose {
-			_, _ = fmt.Fprintf(e.output(), "+ [verify] would run: %s\n", truncateCommand(verify.Command, 80))
+			_, _ = fmt.Fprintf(e.output(), "+ [verify] would run: %s\n", truncateCommand(verify.Command, commandPreviewLength))
 		}
 		return nil
 	}
@@ -1857,7 +1858,7 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 	cmd.Env = os.Environ()
 
 	if e.verbose {
-		_, _ = fmt.Fprintf(e.output(), "+ [verify] %s\n", truncateCommand(verify.Command, 80))
+		_, _ = fmt.Fprintf(e.output(), "+ [verify] %s\n", truncateCommand(verify.Command, commandPreviewLength))
 	}
 
 	output, err := cmd.CombinedOutput()
