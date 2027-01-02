@@ -849,3 +849,69 @@ func TestProjectLock(t *testing.T) {
 	}
 	lock2.Release()
 }
+
+// Existing databases contain both Go time strings (including a monotonic
+// suffix from time.Now) and SQLite's UTC CURRENT_TIMESTAMP format.
+func TestOrphanedRunCutoff(t *testing.T) {
+	mgr, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	m := mgr.(*sqliteManager)
+
+	now := time.Date(2026, 1, 1, 12, 0, 0, 250_000_000, time.UTC)
+	timeout := time.Hour + 250*time.Millisecond
+	cases := []struct {
+		id, start    string
+		status, want RunStatus
+	}{
+		{"old east", "2026-01-01 19:00:00 +0900 JST m=+1.0", RunStatusRunning, RunStatusInterrupted},
+		{"old Kathmandu", "2026-01-01 15:45:00 +0545 +0545 m=+1.0", RunStatusRunning, RunStatusInterrupted},
+		{"recent Kathmandu", "2026-01-01 16:45:00.000000001 +0545 +0545", RunStatusRunning, RunStatusRunning},
+		{"recent west", "2026-01-01 03:30:00 -0800 PST", RunStatusRunning, RunStatusRunning},
+		{"at cutoff", "2026-01-01 11:00:00", RunStatusRunning, RunStatusInterrupted},
+		{"just before", "2026-01-01T10:59:59.999999999Z", RunStatusRunning, RunStatusInterrupted},
+		{"just after", "2026-01-01T11:00:00.000000001+00:00", RunStatusRunning, RunStatusRunning},
+		{"future", "2026-01-01 13:00:00", RunStatusRunning, RunStatusRunning},
+		{"completed", "2025-01-01 00:00:00", RunStatusCompleted, RunStatusCompleted},
+	}
+	for _, tc := range cases {
+		if _, err := m.db.Exec(`INSERT INTO runs (id, recipe_name, project_path, started_at, status)
+			VALUES (?, 'demo', '.', ?, ?)`, tc.id, tc.start, tc.status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := mgr.MarkOrphanedRunsInterrupted(-time.Second); err == nil || n != 0 {
+		t.Fatalf("negative timeout interrupted %d runs: %v", n, err)
+	}
+	affected, err := m.interruptExpiredRuns(now.In(time.FixedZone("+0545", 5*3600+45*60)), timeout)
+	if err != nil || affected != 4 {
+		t.Fatalf("interrupted %d runs, want 4: %v", affected, err)
+	}
+	var stored string
+	if err := m.db.QueryRow("SELECT CAST(completed_at AS TEXT) FROM runs WHERE id = 'old Kathmandu'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != "2026-01-01T12:00:00.25Z" {
+		t.Errorf("stored completion = %q", stored)
+	}
+	if runs, err := mgr.ListRuns(ListRunsOptions{}); err != nil || len(runs) != len(cases) {
+		t.Fatalf("listed %d runs, want %d: %v", len(runs), len(cases), err)
+	}
+	for _, tc := range cases {
+		run, err := mgr.GetRun(tc.id)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.id, err)
+		}
+		if run.Status != tc.want {
+			t.Errorf("%s: status %s, want %s", tc.id, run.Status, tc.want)
+		}
+		if tc.want == RunStatusInterrupted && (run.CompletedAt == nil || !run.CompletedAt.Equal(now)) {
+			t.Errorf("%s: completed at %v, want %v", tc.id, run.CompletedAt, now)
+		}
+	}
+	if n, err := m.interruptExpiredRuns(now, timeout); err != nil || n != 0 {
+		t.Errorf("repeat interrupted %d runs, want 0: %v", n, err)
+	}
+}

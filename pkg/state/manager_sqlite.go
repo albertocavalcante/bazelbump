@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -150,26 +151,93 @@ func (m *sqliteManager) ValidateOnStartup() error {
 	return nil
 }
 
-// MarkOrphanedRunsInterrupted marks runs stuck in "running" status as "interrupted".
-// This handles cases where the process crashed without graceful shutdown.
+// MarkOrphanedRunsInterrupted marks a running recipe as interrupted once
+// its age reaches timeout. A zero timeout takes effect immediately.
 func (m *sqliteManager) MarkOrphanedRunsInterrupted(timeout time.Duration) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	result, err := m.db.Exec(`
-		UPDATE runs
-		SET status = ?,
-			error_message = 'Process terminated unexpectedly',
-			completed_at = CURRENT_TIMESTAMP
-		WHERE status = ?
-		AND started_at < datetime('now', ?)
-	`, RunStatusInterrupted, RunStatusRunning, fmt.Sprintf("-%d seconds", int(timeout.Seconds())))
+	return m.interruptExpiredRuns(time.Now(), timeout)
+}
+
+func (m *sqliteManager) interruptExpiredRuns(now time.Time, timeout time.Duration) (int64, error) {
+	if timeout < 0 {
+		return 0, fmt.Errorf("orphan timeout cannot be negative")
+	}
+	// Keep selection and updates in one SQLite snapshot. A concurrent
+	// status change must not be overwritten by a stale decision.
+	tx, err := m.db.Begin()
 	if err != nil {
-		return 0, fmt.Errorf("failed to mark orphaned runs: %w", err)
+		return 0, fmt.Errorf("begin orphan cleanup: %w", err)
+	}
+	defer tx.Rollback()
+
+	expired, err := expiredRunIDs(tx, now.Add(-timeout))
+	if err != nil {
+		return 0, fmt.Errorf("find expired runs: %w", err)
 	}
 
-	affected, _ := result.RowsAffected()
+	completedAt := now.UTC().Format(time.RFC3339Nano)
+	var affected int64
+	for _, id := range expired {
+		result, err := tx.Exec(`
+			UPDATE runs
+			SET status = ?, error_message = 'Process terminated unexpectedly', completed_at = ?
+			WHERE id = ? AND status = ?
+		`, RunStatusInterrupted, completedAt, id, RunStatusRunning)
+		if err != nil {
+			return 0, fmt.Errorf("interrupt orphaned run: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("count interrupted runs: %w", err)
+		}
+		affected += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit orphan cleanup: %w", err)
+	}
 	return affected, nil
+}
+
+// The driver normally decodes TIMESTAMP columns. For Go time strings with
+// numeric zone names (e.g. "+0545 +0545 m=+1.0") it may return raw text.
+// The first offset is sufficient, regardless of the zone name or clock suffix.
+type runTimestamp struct{ sql.NullTime }
+
+func (t *runTimestamp) Scan(value any) error {
+	if raw, ok := value.(string); ok {
+		parts := strings.SplitN(raw, " ", 4)
+		if len(parts) == 4 {
+			instant, err := time.Parse("2006-01-02 15:04:05 -0700", strings.Join(parts[:3], " "))
+			if err != nil {
+				return err
+			}
+			value = instant
+		}
+	}
+	return t.NullTime.Scan(value)
+}
+
+// Compare instants because timestamp text can carry different UTC offsets.
+func expiredRunIDs(tx *sql.Tx, cutoff time.Time) ([]string, error) {
+	rows, err := tx.Query("SELECT id, started_at FROM runs WHERE status = ?", RunStatusRunning)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var expired []string
+	for rows.Next() {
+		var id string
+		var started runTimestamp
+		if err := rows.Scan(&id, &started); err != nil {
+			return nil, err
+		}
+		if started.Valid && !started.Time.After(cutoff) {
+			expired = append(expired, id)
+		}
+	}
+	return expired, rows.Err()
 }
 
 // =============================================================================
@@ -275,14 +343,14 @@ func (m *sqliteManager) GetLatestRun(recipe string) (*Run, error) {
 // scanRun scans a row into a Run struct.
 func (m *sqliteManager) scanRun(row *sql.Row) (*Run, error) {
 	var run Run
-	var completedAt sql.NullTime
+	var startedAt, completedAt runTimestamp
 	var currentStep, currentFile, gitCommit, gitBranch, bazelVersion sql.NullString
 	var configJSON, contextOutputs, errorMessage sql.NullString
 	var recipeVersion, recipeHash sql.NullString
 
 	err := row.Scan(
 		&run.ID, &run.RecipeName, &recipeVersion, &recipeHash, &run.ProjectPath,
-		&run.StartedAt, &completedAt, &run.Status,
+		&startedAt, &completedAt, &run.Status,
 		&run.TotalFiles, &run.ProcessedFiles, &currentStep, &currentFile,
 		&run.RetryCount,
 		&gitCommit, &gitBranch, &bazelVersion, &run.DryRun,
@@ -295,6 +363,7 @@ func (m *sqliteManager) scanRun(row *sql.Row) (*Run, error) {
 		return nil, fmt.Errorf("failed to scan run: %w", err)
 	}
 
+	run.StartedAt = startedAt.Time
 	if completedAt.Valid {
 		run.CompletedAt = &completedAt.Time
 	}
@@ -422,14 +491,14 @@ func (m *sqliteManager) ListRuns(opts ListRunsOptions) ([]*Run, error) {
 	var runs []*Run
 	for rows.Next() {
 		var run Run
-		var completedAt sql.NullTime
+		var startedAt, completedAt runTimestamp
 		var currentStep, currentFile, gitCommit, gitBranch, bazelVersion sql.NullString
 		var configJSON, contextOutputs, errorMessage sql.NullString
 		var recipeVersion, recipeHash sql.NullString
 
 		err := rows.Scan(
 			&run.ID, &run.RecipeName, &recipeVersion, &recipeHash, &run.ProjectPath,
-			&run.StartedAt, &completedAt, &run.Status,
+			&startedAt, &completedAt, &run.Status,
 			&run.TotalFiles, &run.ProcessedFiles, &currentStep, &currentFile,
 			&run.RetryCount,
 			&gitCommit, &gitBranch, &bazelVersion, &run.DryRun,
@@ -439,6 +508,7 @@ func (m *sqliteManager) ListRuns(opts ListRunsOptions) ([]*Run, error) {
 			return nil, fmt.Errorf("failed to scan run: %w", err)
 		}
 
+		run.StartedAt = startedAt.Time
 		if completedAt.Valid {
 			run.CompletedAt = &completedAt.Time
 		}
