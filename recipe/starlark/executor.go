@@ -519,15 +519,8 @@ func (e *Executor) execute(recipe *Recipe, opts Options) (*Result, error) {
 
 		// Handle failure
 		if !stepResult.Success {
-			result.Error = stepResult.Error
+			result.Error = ctx.stepFailure(recipe.OnFailure, stepResult.Error)
 			result.Success = false
-
-			// Rollback if configured
-			if recipe.OnFailure == "rollback" && !ctx.DryRun {
-				if rollbackErr := e.rollback(ctx); rollbackErr != nil {
-					result.Error = fmt.Errorf("%w (rollback also failed: %v)", result.Error, rollbackErr)
-				}
-			}
 
 			// Stop unless configured to continue
 			if recipe.OnFailure != "continue" {
@@ -1588,6 +1581,15 @@ func (e *Executor) opDeleteFile(ctx *Context, op *DeleteFileOp) ([]*FileChange, 
 			if err := ctx.TrackFile(file); err != nil {
 				return changes, fmt.Errorf("failed to track file %s: %w", file, err)
 			}
+			// Restoring a deletion creates a new inode. An earlier in-place
+			// edit would survive through any remaining links to the old one.
+			single, err := singleFileLink(file)
+			if err != nil {
+				return changes, fmt.Errorf("check hard links for %s: %w", file, err)
+			}
+			if !single {
+				return changes, fmt.Errorf("cannot undo deletion of %s with multiple hard links", file)
+			}
 			if err := os.Remove(file); err != nil {
 				return changes, err
 			}
@@ -1863,36 +1865,6 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 	if e.verbose {
 		fmt.Printf("+ [verify] passed\n")
 	}
-	return nil
-}
-
-// restoredFileMode is used to recreate a file whose permissions are unknown.
-const restoredFileMode = 0o644
-
-// rollback reverts all changes made during execution.
-func (e *Executor) rollback(ctx *Context) error {
-	// Rollback in reverse order
-	for i := len(ctx.Changes) - 1; i >= 0; i-- {
-		change := ctx.Changes[i]
-
-		if change.Created {
-			if err := os.Remove(change.Path); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("rollback delete %s: %w", change.Path, err)
-			}
-			continue
-		}
-
-		// Restore a modified or deleted file.
-		if err := os.WriteFile(change.Path, change.OldContent, restoredFileMode); err != nil {
-			return fmt.Errorf("rollback restore %s: %w", change.Path, err)
-		}
-		if change.Mode != 0 {
-			if err := os.Chmod(change.Path, change.Mode); err != nil {
-				return fmt.Errorf("rollback restore mode of %s: %w", change.Path, err)
-			}
-		}
-	}
-
 	return nil
 }
 

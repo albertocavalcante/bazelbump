@@ -363,19 +363,12 @@ func (e *ExecutorWithState) executeWithState(recipe *Recipe, opts Options, execC
 
 		// Handle failure
 		if !stepResult.Success {
-			result.Error = stepResult.Error
+			result.Error = ctx.stepFailure(recipe.OnFailure, stepResult.Error)
 			result.Success = false
 
 			// Report error
 			if e.stateOpts.progressReporter != nil {
-				e.stateOpts.progressReporter.RunError(e.stateOpts.runID, stepResult.Error)
-			}
-
-			// Rollback if configured
-			if recipe.OnFailure == "rollback" && !execCtx.dryRun {
-				if rollbackErr := e.rollback(ctx); rollbackErr != nil {
-					result.Error = fmt.Errorf("%w (rollback also failed: %v)", result.Error, rollbackErr)
-				}
+				e.stateOpts.progressReporter.RunError(e.stateOpts.runID, result.Error)
 			}
 
 			// Stop unless configured to continue
