@@ -91,7 +91,7 @@ func NewExecutorWithInterpreter(projectPath string, opts Options, interp *Interp
 
 // Options configures recipe execution.
 type Options struct {
-	Output      io.Writer   // Recipe messages and command output (default stdout)
+	Output      io.Writer   // Executor diagnostics and command stdout. Callback print and command stderr stay on stderr.
 	DryRun      bool        // Preview changes without applying
 	Verbose     bool        // Verbose output
 	StepID      string      // Run only specific step (empty = all)

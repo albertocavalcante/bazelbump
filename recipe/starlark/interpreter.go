@@ -75,7 +75,8 @@ type loadCacheEntry struct {
 // InterpreterOption configures an Interpreter.
 type InterpreterOption func(*Interpreter)
 
-// WithOutput sends recipe messages and warnings to w. The default is stdout.
+// WithOutput redirects interpreter messages normally printed to stdout,
+// including print during loading. Callback threads still print to stderr.
 func WithOutput(w io.Writer) InterpreterOption {
 	return func(i *Interpreter) {
 		if w != nil {
