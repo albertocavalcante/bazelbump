@@ -30,6 +30,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -48,6 +49,7 @@ import (
 
 // Executor runs Starlark recipes through the three-phase execution model.
 type Executor struct {
+	out         io.Writer
 	interpreter *Interpreter
 	projectPath string
 	dryRun      bool
@@ -60,7 +62,8 @@ type Executor struct {
 // NewExecutor creates a new executor for Starlark recipes.
 func NewExecutor(projectPath string, opts Options) *Executor {
 	return &Executor{
-		interpreter: NewInterpreter(),
+		out:         opts.Output,
+		interpreter: NewInterpreter(WithOutput(opts.Output)),
 		projectPath: projectPath,
 		dryRun:      opts.DryRun,
 		verbose:     opts.Verbose,
@@ -75,6 +78,7 @@ func NewExecutor(projectPath string, opts Options) *Executor {
 // capabilities or options before execution.
 func NewExecutorWithInterpreter(projectPath string, opts Options, interp *Interpreter) *Executor {
 	return &Executor{
+		out:         opts.Output,
 		interpreter: interp,
 		projectPath: projectPath,
 		dryRun:      opts.DryRun,
@@ -87,6 +91,7 @@ func NewExecutorWithInterpreter(projectPath string, opts Options, interp *Interp
 
 // Options configures recipe execution.
 type Options struct {
+	Output      io.Writer   // Recipe messages and command output (default stdout)
 	DryRun      bool        // Preview changes without applying
 	Verbose     bool        // Verbose output
 	StepID      string      // Run only specific step (empty = all)
@@ -97,6 +102,13 @@ type Options struct {
 
 	// PlanRuleDep opts in to remove_rule_dep at executor construction.
 	PlanRuleDep RuleDepPlanner
+}
+
+func (e *Executor) output() io.Writer {
+	if e.out != nil {
+		return e.out
+	}
+	return os.Stdout
 }
 
 // Result is the outcome of running a recipe.
@@ -1663,12 +1675,12 @@ func (e *Executor) opRunCommand(ctx *Context, op *RunCommandOp) ([]*FileChange, 
 		if desc == "" {
 			desc = "run_command"
 		}
-		fmt.Printf("+ [%s] %s\n", desc, formatCommandForDisplay(op.Command))
+		_, _ = fmt.Fprintf(e.output(), "+ [%s] %s\n", desc, formatCommandForDisplay(op.Command))
 		if op.WorkingDir != "" {
-			fmt.Printf("  (in %s)\n", workDir)
+			_, _ = fmt.Fprintf(e.output(), "  (in %s)\n", workDir)
 		}
 		if len(op.Env) > 0 {
-			fmt.Printf("  (env: %v)\n", op.Env)
+			_, _ = fmt.Fprintf(e.output(), "  (env: %v)\n", op.Env)
 		}
 	}
 
@@ -1720,7 +1732,7 @@ func (e *Executor) opRunCommand(ctx *Context, op *RunCommandOp) ([]*FileChange, 
 		cmd.Stderr = &stderr
 	} else {
 		// Stream directly to console
-		cmd.Stdout = os.Stdout
+		cmd.Stdout = e.output()
 		cmd.Stderr = os.Stderr
 	}
 
@@ -1747,7 +1759,7 @@ func (e *Executor) opRunCommand(ctx *Context, op *RunCommandOp) ([]*FileChange, 
 		// Also print if echo is enabled
 		if op.Echo {
 			if stdout.Len() > 0 {
-				fmt.Printf("%s", stdout.String())
+				_, _ = fmt.Fprintf(e.output(), "%s", stdout.String())
 			}
 			if stderr.Len() > 0 {
 				fmt.Fprintf(os.Stderr, "%s", stderr.String())
@@ -1760,7 +1772,7 @@ func (e *Executor) opRunCommand(ctx *Context, op *RunCommandOp) ([]*FileChange, 
 		if op.AllowFailure {
 			// Log but don't fail
 			if op.Echo {
-				fmt.Printf("+ Command exited with code %d (allowed)\n", exitCode)
+				_, _ = fmt.Fprintf(e.output(), "+ Command exited with code %d (allowed)\n", exitCode)
 			}
 			return nil, nil
 		}
@@ -1772,7 +1784,7 @@ func (e *Executor) opRunCommand(ctx *Context, op *RunCommandOp) ([]*FileChange, 
 	}
 
 	if op.Echo {
-		fmt.Printf("+ Command completed successfully\n")
+		_, _ = fmt.Fprintf(e.output(), "+ Command completed successfully\n")
 	}
 
 	return nil, nil
@@ -1824,7 +1836,7 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 
 	if ctx.DryRun {
 		if e.verbose {
-			fmt.Printf("+ [verify] would run: %s\n", truncateCommand(verify.Command, 80))
+			_, _ = fmt.Fprintf(e.output(), "+ [verify] would run: %s\n", truncateCommand(verify.Command, 80))
 		}
 		return nil
 	}
@@ -1845,7 +1857,7 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 	cmd.Env = os.Environ()
 
 	if e.verbose {
-		fmt.Printf("+ [verify] %s\n", truncateCommand(verify.Command, 80))
+		_, _ = fmt.Fprintf(e.output(), "+ [verify] %s\n", truncateCommand(verify.Command, 80))
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -1857,7 +1869,7 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 			// Non-exit error (e.g., context timeout)
 			if verify.AllowFailure {
 				if e.verbose {
-					fmt.Printf("+ [verify] failed (allowed): %v\n", err)
+					_, _ = fmt.Fprintf(e.output(), "+ [verify] failed (allowed): %v\n", err)
 				}
 				return nil
 			}
@@ -1878,7 +1890,7 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 		if !acceptable {
 			if verify.AllowFailure {
 				if e.verbose {
-					fmt.Printf("+ [verify] exit code %d (allowed)\n", exitCode)
+					_, _ = fmt.Fprintf(e.output(), "+ [verify] exit code %d (allowed)\n", exitCode)
 				}
 				return nil
 			}
@@ -1887,7 +1899,7 @@ func (e *Executor) executeVerify(ctx *Context, verify *VerifyStep) error {
 	}
 
 	if e.verbose {
-		fmt.Printf("+ [verify] passed\n")
+		_, _ = fmt.Fprintf(e.output(), "+ [verify] passed\n")
 	}
 	return nil
 }

@@ -137,7 +137,7 @@ func (e *ExecutorWithState) setupSignalHandler(recipe *Recipe) {
 		select {
 		case sig := <-sigChan:
 			if e.verbose {
-				fmt.Printf("\nReceived signal %v, creating interrupt checkpoint...\n", sig)
+				_, _ = fmt.Fprintf(e.output(), "\nReceived signal %v, creating interrupt checkpoint...\n", sig)
 			}
 
 			// Create interrupt checkpoint
@@ -208,7 +208,7 @@ func (e *ExecutorWithState) startRun(recipe *Recipe, execCtx *executionContext) 
 	if err != nil {
 		// Log warning but don't fail - state management is optional
 		if e.verbose {
-			fmt.Printf("Warning: failed to create run record: %v\n", err)
+			_, _ = fmt.Fprintf(e.output(), "Warning: failed to create run record: %v\n", err)
 		}
 		return nil
 	}
@@ -242,7 +242,7 @@ func (e *ExecutorWithState) endRun(success bool, runErr error) {
 
 	if err := e.stateOpts.stateManager.UpdateRunStatus(e.stateOpts.runID, status); err != nil {
 		if e.verbose {
-			fmt.Printf("Warning: failed to update run status: %v\n", err)
+			_, _ = fmt.Fprintf(e.output(), "Warning: failed to update run status: %v\n", err)
 		}
 	}
 
@@ -426,7 +426,7 @@ func (e *ExecutorWithState) trackFileChange(change *FileChange, execCtx *executi
 
 	if err := e.stateOpts.stateManager.SetFileState(e.stateOpts.runID, change.Path, fileState); err != nil {
 		if e.verbose {
-			fmt.Printf("Warning: failed to set file state for %s: %v\n", change.Path, err)
+			_, _ = fmt.Fprintf(e.output(), "Warning: failed to set file state for %s: %v\n", change.Path, err)
 		}
 	}
 

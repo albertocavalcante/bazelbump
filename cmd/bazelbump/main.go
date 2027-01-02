@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -2149,21 +2150,27 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		return fmt.Errorf("recipe file not found: %s", path)
 	}
 
+	// Reserve stdout for a single result object throughout both parses and execution.
+	diagnostics := os.Stdout
+	if jsonOutput {
+		diagnostics = os.Stderr
+	}
+	output := recipestar.WithOutput(diagnostics)
 	// Phase 1: Parse recipe (without capabilities) to get requirements
-	parseInterp := recipestar.NewInterpreter(recipestar.WithProjectPath(projectPath))
+	parseInterp := recipestar.NewInterpreter(recipestar.WithProjectPath(projectPath), output)
 	recipe, parseErr := parseInterp.LoadFile(absPath)
 	if parseErr != nil {
 		return fmt.Errorf("failed to parse recipe: %w", parseErr)
 	}
 
 	// Phase 2: Build capability config from flags and resolve capabilities
-	capConfig, err := resolveCapabilities(recipe, capOpts, verbose)
+	capConfig, err := resolveCapabilities(recipe, capOpts, diagnostics)
 	if err != nil {
 		return err
 	}
 
 	// Phase 3: Build interpreter options with approved capabilities
-	interpOpts := recipestar.WithCapabilities(projectPath, capConfig)
+	interpOpts := append(recipestar.WithCapabilities(projectPath, capConfig), output)
 
 	// Add BCR client if bcr capability is granted
 	if capConfig.IsGranted(recipestar.CapabilityBCR) {
@@ -2175,6 +2182,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		DryRun:  dryRun,
 		Verbose: verbose,
 		StepID:  stepID,
+		Output:  diagnostics,
 	}
 
 	// Build executor options for state management
@@ -2187,7 +2195,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 		mgr, err := state.New(dbPath)
 		if err != nil {
 			if verbose {
-				fmt.Printf("Warning: failed to initialize state manager: %v\n", err)
+				_, _ = fmt.Fprintf(diagnostics, "Warning: failed to initialize state manager: %v\n", err)
 			}
 		} else {
 			// Note: We need to defer Close() somewhere appropriate
@@ -2218,44 +2226,23 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 				if resumeRunID != "" {
 					execOpts = append(execOpts, recipestar.WithResume(resumeRunID, ""))
 					if verbose {
-						fmt.Printf("Resuming run: %s\n", resumeRunID)
+						_, _ = fmt.Fprintf(diagnostics, "Resuming run: %s\n", resumeRunID)
 					}
 				} else if stateOpts.resume {
 					return fmt.Errorf("no interrupted run found to resume")
 				}
 			}
-
-			// Configure progress reporter based on mode
-			var progressReporter recipestar.ProgressReporter
-			switch stateOpts.progressMode {
-			case "terminal":
-				progressReporter = newTerminalProgressReporter(verbose)
-			case "json":
-				progressReporter = newJSONProgressReporter()
-			case "none":
-				progressReporter = &recipestar.NoopProgressReporter{}
-			case "auto":
-				if jsonOutput {
-					progressReporter = newJSONProgressReporter()
-				} else if isTerminal() {
-					progressReporter = newTerminalProgressReporter(verbose)
-				} else {
-					progressReporter = &recipestar.NoopProgressReporter{}
-				}
-			default:
-				progressReporter = &recipestar.NoopProgressReporter{}
-			}
-			execOpts = append(execOpts, recipestar.WithProgressReporter(progressReporter))
 		}
 	}
 
 	// An explicitly requested reporter can run without a state database.
-	if dryRun && stateOpts != nil {
-		switch stateOpts.progressMode {
-		case "terminal":
-			execOpts = append(execOpts, recipestar.WithProgressReporter(newTerminalProgressReporter(verbose)))
-		case "json":
-			execOpts = append(execOpts, recipestar.WithProgressReporter(newJSONProgressReporter()))
+	if stateOpts != nil {
+		mode := stateOpts.progressMode
+		switch {
+		case mode == "terminal" || (mode == "auto" && !jsonOutput && !dryRun && isTerminal()):
+			execOpts = append(execOpts, recipestar.WithProgressReporter(&terminalProgressReporter{out: diagnostics, verbose: verbose}))
+		case mode == "json":
+			execOpts = append(execOpts, recipestar.WithProgressReporter(&jsonProgressReporter{out: diagnostics}))
 		}
 	}
 
@@ -2298,7 +2285,13 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 	}
 
 	if jsonOutput {
-		return outputRecipeRunDiffJSON(result, dryRun)
+		if err := outputRecipeRunDiffJSON(result, dryRun); err != nil {
+			return err
+		}
+		if !result.Success {
+			return fmt.Errorf("recipe execution failed")
+		}
+		return nil
 	}
 
 	outputRecipeRunDiffText(result, dryRun, noColor)
@@ -2310,7 +2303,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 }
 
 // resolveCapabilities builds a capability config from flags and prompts if needed.
-func resolveCapabilities(recipe *recipestar.Recipe, capOpts *capabilityOptions, verbose bool) (*recipestar.CapabilityConfig, error) {
+func resolveCapabilities(r *recipestar.Recipe, capOpts *capabilityOptions, out io.Writer) (*recipestar.CapabilityConfig, error) {
 	config := recipestar.NewCapabilityConfig()
 
 	if capOpts == nil {
@@ -2342,11 +2335,11 @@ func resolveCapabilities(recipe *recipestar.Recipe, capOpts *capabilityOptions, 
 
 	// Handle --approve: auto-approve declared capabilities
 	if capOpts.approve {
-		config.Grant(recipe.Requires...)
+		config.Grant(r.Requires...)
 	}
 
 	// Check if any required capabilities are missing
-	missing := config.RequiredButNotGranted(recipe.Requires)
+	missing := config.RequiredButNotGranted(r.Requires)
 	if len(missing) == 0 {
 		return config, nil
 	}
@@ -2355,13 +2348,13 @@ func resolveCapabilities(recipe *recipestar.Recipe, capOpts *capabilityOptions, 
 	if !isTerminal() {
 		// Non-interactive: fail with instructions
 		return nil, fmt.Errorf("recipe %q requires capabilities: %s\n\nUse --approve to auto-approve, or --allow=%s to grant specific capabilities",
-			recipe.Name,
+			r.Name,
 			recipestar.FormatCapabilityList(missing),
 			recipestar.FormatCapabilityList(missing))
 	}
 
 	// Interactive prompt with 30s timeout
-	approved, err := promptForCapabilities(recipe.Name, missing)
+	approved, err := promptForCapabilities(out, r.Name, missing)
 	if err != nil {
 		return nil, err
 	}
@@ -2376,8 +2369,9 @@ func resolveCapabilities(recipe *recipestar.Recipe, capOpts *capabilityOptions, 
 }
 
 // promptForCapabilities prompts the user to approve capabilities with a 30s timeout.
-func promptForCapabilities(recipeName string, caps []recipestar.Capability) (bool, error) {
-	fmt.Printf("\nRecipe %q requires:\n", recipeName)
+func promptForCapabilities(out io.Writer, recipeName string, caps []recipestar.Capability) (bool, error) {
+	var prompt strings.Builder
+	_, _ = fmt.Fprintf(&prompt, "\nRecipe %q requires:\n", recipeName)
 	for _, cap := range caps {
 		info := recipestar.GetCapabilityInfo(cap)
 		if info != nil {
@@ -2387,12 +2381,16 @@ func promptForCapabilities(recipeName string, caps []recipestar.Capability) (boo
 			} else if info.Risk == "low" {
 				riskColor = colorGreen
 			}
-			fmt.Printf("  - %s: %s %s\n", color(colorBold, string(cap)), info.Description, color(riskColor, "("+info.Risk+" risk)"))
+			_, _ = fmt.Fprintf(&prompt, "  - %s: %s %s\n", color(colorBold, string(cap)), info.Description, color(riskColor, "("+info.Risk+" risk)"))
 		} else {
-			fmt.Printf("  - %s\n", cap)
+			_, _ = fmt.Fprintf(&prompt, "  - %s\n", cap)
 		}
 	}
-	fmt.Printf("\nApprove? [y/N] (auto-deny in 30s): ")
+	_, _ = fmt.Fprintf(&prompt, "\nApprove? [y/N] (auto-deny in 30s): ")
+
+	if _, err := io.WriteString(out, prompt.String()); err != nil {
+		return false, fmt.Errorf("show capability prompt: %w", err)
+	}
 
 	// Create a channel for the response
 	responseCh := make(chan string, 1)
@@ -2408,7 +2406,7 @@ func promptForCapabilities(recipeName string, caps []recipestar.Capability) (boo
 	case response := <-responseCh:
 		return response == "y" || response == "yes", nil
 	case <-time.After(30 * time.Second):
-		fmt.Println("\nTimeout - capabilities denied.")
+		_, _ = fmt.Fprintln(out, "\nTimeout - capabilities denied.")
 		return false, nil
 	}
 }
@@ -2424,22 +2422,19 @@ func isTerminal() bool {
 
 // terminalProgressReporter displays progress on a terminal.
 type terminalProgressReporter struct {
+	out     io.Writer
 	verbose bool
 }
 
-func newTerminalProgressReporter(verbose bool) *terminalProgressReporter {
-	return &terminalProgressReporter{verbose: verbose}
-}
-
 func (t *terminalProgressReporter) RunStart(runID, recipeName string) {
-	fmt.Printf("Starting run %s for %s\n", truncateID(runID, 8), recipeName)
+	_, _ = fmt.Fprintf(t.out, "Starting run %s for %s\n", truncateID(runID, 8), recipeName)
 }
 
 func (t *terminalProgressReporter) RunComplete(runID string, success bool, durationMs int64) {
 	if success {
-		fmt.Printf("Run completed in %dms\n", durationMs)
+		_, _ = fmt.Fprintf(t.out, "Run completed in %dms\n", durationMs)
 	} else {
-		fmt.Printf("Run failed after %dms\n", durationMs)
+		_, _ = fmt.Fprintf(t.out, "Run failed after %dms\n", durationMs)
 	}
 }
 
@@ -2448,24 +2443,24 @@ func (t *terminalProgressReporter) RunError(runID string, err error) {
 }
 
 func (t *terminalProgressReporter) StepStart(stepName string, stepIndex, totalSteps int) {
-	fmt.Printf("[%d/%d] %s...\n", stepIndex+1, totalSteps, stepName)
+	_, _ = fmt.Fprintf(t.out, "[%d/%d] %s...\n", stepIndex+1, totalSteps, stepName)
 }
 
 func (t *terminalProgressReporter) StepComplete(stepName string, success bool, description string) {
 	if success {
-		fmt.Printf("  Done: %s\n", description)
+		_, _ = fmt.Fprintf(t.out, "  Done: %s\n", description)
 	}
 }
 
 func (t *terminalProgressReporter) FileStart(path string) {
 	if t.verbose {
-		fmt.Printf("  Processing: %s\n", path)
+		_, _ = fmt.Fprintf(t.out, "  Processing: %s\n", path)
 	}
 }
 
 func (t *terminalProgressReporter) FileChanged(path string) {
 	if t.verbose {
-		fmt.Printf("  Modified: %s\n", path)
+		_, _ = fmt.Fprintf(t.out, "  Modified: %s\n", path)
 	}
 }
 
@@ -2475,7 +2470,7 @@ func (t *terminalProgressReporter) FileUnchanged(path string) {
 
 func (t *terminalProgressReporter) FileSkipped(path, reason string) {
 	if t.verbose {
-		fmt.Printf("  Skipped: %s (%s)\n", path, reason)
+		_, _ = fmt.Fprintf(t.out, "  Skipped: %s (%s)\n", path, reason)
 	}
 }
 
@@ -2485,16 +2480,16 @@ func (t *terminalProgressReporter) FileError(path string, err error) {
 
 func (t *terminalProgressReporter) CheckpointCreated(checkpointID string, filesProcessed int) {
 	if t.verbose {
-		fmt.Printf("  Checkpoint created at %d files\n", filesProcessed)
+		_, _ = fmt.Fprintf(t.out, "  Checkpoint created at %d files\n", filesProcessed)
 	}
 }
 
 func (t *terminalProgressReporter) CheckpointRestored(checkpointID string) {
-	fmt.Printf("Restored from checkpoint %s\n", truncateID(checkpointID, 8))
+	_, _ = fmt.Fprintf(t.out, "Restored from checkpoint %s\n", truncateID(checkpointID, 8))
 }
 
 func (t *terminalProgressReporter) Info(format string, args ...any) {
-	fmt.Printf(format+"\n", args...)
+	_, _ = fmt.Fprintf(t.out, format+"\n", args...)
 }
 
 func (t *terminalProgressReporter) Warning(format string, args ...any) {
@@ -2502,10 +2497,8 @@ func (t *terminalProgressReporter) Warning(format string, args ...any) {
 }
 
 // jsonProgressReporter outputs progress events as JSON lines.
-type jsonProgressReporter struct{}
-
-func newJSONProgressReporter() *jsonProgressReporter {
-	return &jsonProgressReporter{}
+type jsonProgressReporter struct {
+	out io.Writer
 }
 
 type progressEvent struct {
@@ -2521,77 +2514,77 @@ type progressEvent struct {
 
 func (j *jsonProgressReporter) emitEvent(event string, data any) {
 	e := progressEvent{Event: event, Data: data}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) RunStart(runID, recipeName string) {
 	e := progressEvent{Event: "run_start", RunID: runID, Recipe: recipeName}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) RunComplete(runID string, success bool, durationMs int64) {
 	e := progressEvent{Event: "run_complete", RunID: runID, Success: success, Data: map[string]int64{"duration_ms": durationMs}}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) RunError(runID string, err error) {
 	e := progressEvent{Event: "run_error", RunID: runID, Message: err.Error()}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) StepStart(stepName string, stepIndex, totalSteps int) {
 	e := progressEvent{Event: "step_start", Step: stepName, Data: map[string]int{"index": stepIndex, "total": totalSteps}}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) StepComplete(stepName string, success bool, description string) {
 	e := progressEvent{Event: "step_complete", Step: stepName, Success: success, Message: description}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) FileStart(path string) {
 	e := progressEvent{Event: "file_start", File: path}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) FileChanged(path string) {
 	e := progressEvent{Event: "file_changed", File: path}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) FileUnchanged(path string) {
 	e := progressEvent{Event: "file_unchanged", File: path}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) FileSkipped(path, reason string) {
 	e := progressEvent{Event: "file_skipped", File: path, Message: reason}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) FileError(path string, err error) {
 	e := progressEvent{Event: "file_error", File: path, Message: err.Error()}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) CheckpointCreated(checkpointID string, filesProcessed int) {
 	e := progressEvent{Event: "checkpoint_created", Data: map[string]any{"checkpoint_id": checkpointID, "files_processed": filesProcessed}}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) CheckpointRestored(checkpointID string) {
 	e := progressEvent{Event: "checkpoint_restored", Data: map[string]string{"checkpoint_id": checkpointID}}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) Info(format string, args ...any) {
 	e := progressEvent{Event: "info", Message: fmt.Sprintf(format, args...)}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 func (j *jsonProgressReporter) Warning(format string, args ...any) {
 	e := progressEvent{Event: "warning", Message: fmt.Sprintf(format, args...)}
-	json.NewEncoder(os.Stdout).Encode(e)
+	_ = json.NewEncoder(j.out).Encode(e)
 }
 
 // convertStarlarkResult converts a starlark.Result to a recipe.Result.

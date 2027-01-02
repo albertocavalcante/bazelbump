@@ -78,7 +78,7 @@ func (e *ExecutorWithState) createCheckpoint(ctx *executionContext, reason Check
 	if err != nil {
 		// Log warning but don't fail execution
 		if e.verbose {
-			fmt.Printf("Warning: failed to create checkpoint: %v\n", err)
+			_, _ = fmt.Fprintf(e.output(), "Warning: failed to create checkpoint: %v\n", err)
 		}
 		// Also log to audit
 		if e.stateOpts.stateManager != nil {
@@ -197,7 +197,7 @@ func (e *ExecutorWithState) restoreFromCheckpoint(ctx *executionContext) (*state
 	if err := e.stateOpts.stateManager.UpdateRunStatus(run.ID, state.RunStatusRunning); err != nil {
 		// Log warning but continue
 		if e.verbose {
-			fmt.Printf("Warning: failed to update run status: %v\n", err)
+			_, _ = fmt.Fprintf(e.output(), "Warning: failed to update run status: %v\n", err)
 		}
 	}
 
