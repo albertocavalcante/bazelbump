@@ -388,9 +388,11 @@ func (e *ExecutorWithState) executeStepWithState(ctx *Context, step Step, execCt
 	result := e.executeStep(ctx, step)
 
 	// Track file state for changes
-	if e.stateOpts.stateManager != nil && stateAvailable(e.stateOpts.stateManager) {
-		for _, change := range result.Changes {
+	for _, change := range result.Changes {
+		if e.stateOpts.stateManager != nil && stateAvailable(e.stateOpts.stateManager) {
 			e.trackFileChange(change, execCtx)
+		} else if e.stateOpts.progressReporter != nil && len(change.NewContent) > 0 {
+			e.stateOpts.progressReporter.FileChanged(change.Path)
 		}
 	}
 

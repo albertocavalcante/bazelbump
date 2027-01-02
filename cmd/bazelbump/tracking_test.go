@@ -257,3 +257,56 @@ func write(t *testing.T, dir, name, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestDryRunLeavesNoRecipeState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+	write(t, dir, ".bazelbump/recipes/touch.star", starRecipe)
+	write(t, dir, "BUILD.bazel", "cc_library(name = \"a\")\n")
+	write(t, dir, ".bazelrc", "build --color=yes\n")
+	args := []string{"--dry-run", "--path", dir, "--json"}
+	if err := runRecipeRun(append(args, "touch")); err != nil {
+		t.Fatal(err)
+	}
+	for mode, want := range map[string]string{"terminal": "Starting run", "json": `"event":"file_changed"`} {
+		out := recipeOutput(t, []string{"--dry-run", "--path", dir, "--progress=" + mode, "touch"})
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s progress in %s", mode, out)
+		}
+	}
+	for _, flag := range []string{"--resume", "--resume-run=missing"} {
+		if err := runRecipeRun(append(args, flag, "touch")); err == nil || !strings.Contains(err.Error(), "--dry-run") {
+			t.Errorf("expected dry run rejection for %s, got %v", flag, err)
+		}
+	}
+	files, err := os.ReadDir(filepath.Join(dir, ".bazelbump"))
+	if err != nil || len(files) != 1 || files[0].Name() != "recipes" {
+		t.Fatalf("unexpected preview state %v, %v", files, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("copy created during preview: %v", err)
+	}
+}
+
+func recipeOutput(t *testing.T, args []string) string {
+	t.Helper()
+	dst, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Stdout
+	os.Stdout = dst
+	defer func() { os.Stdout = prev }()
+	if err := runRecipeRun(args); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(dst.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
