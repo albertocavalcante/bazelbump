@@ -89,18 +89,29 @@ func builtinRemoveRuleDep(_ *starlark.Thread, fn *starlark.Builtin, args starlar
 	op.pkg = pkg
 	op.branch, _ = starlark.AsString(branch)
 	_, branchOK := localLabel(op.branch)
-	if !(branch == nil && direct == starlark.True || direct == nil && branchOK) {
+	directOnly := branch == nil && direct == starlark.True
+	branchOnly := direct == nil && branchOK
+	if !directOnly && !branchOnly {
 		return nil, errors.New("remove_rule_dep requires exactly one of branch=LABEL or direct=True")
 	}
 	return operationValue{op: op}, nil
 }
 
-const ruleDepLimit = 4 << 20
+const (
+	ruleDepLimit       = 4 << 20
+	buildName          = "BUILD"
+	buildBazelName     = "BUILD.bazel"
+	ignoreName         = ".bazelignore"
+	repoName           = "REPO.bazel"
+	moduleName         = "MODULE.bazel"
+	workspaceName      = "WORKSPACE"
+	workspaceBazelName = "WORKSPACE.bazel"
+)
 
 // Check directory entries by exact spelling even on case-insensitive volumes.
 // The planner also resolves repository policy from disk, so a preview cannot
 // change ownership or exclusion files underneath it.
-func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, error) {
+func (c *Context) ruleDepFile(root *os.Root, pkg string) (file string, info os.FileInfo, err error) {
 	parent, err := os.Lstat(filepath.Clean(c.ProjectPath))
 	if err != nil {
 		return "", nil, err
@@ -114,9 +125,9 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, e
 		if part == "" {
 			break
 		}
-		entries, err := fs.ReadDir(root.FS(), dir)
-		if err != nil {
-			return "", nil, err
+		entries, readErr := fs.ReadDir(root.FS(), dir)
+		if readErr != nil {
+			return "", nil, readErr
 		}
 		if !slices.ContainsFunc(entries, func(entry fs.DirEntry) bool {
 			return entry.Name() == part && entry.IsDir()
@@ -124,9 +135,9 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, e
 			return "", nil, fmt.Errorf("expected package directory %q without symlinks", path.Join(dir, part))
 		}
 		dir = path.Join(dir, part)
-		for _, base := range []string{"WORKSPACE", "WORKSPACE.bazel", "REPO.bazel", "MODULE.bazel"} {
+		for _, base := range []string{workspaceName, workspaceBazelName, repoName, moduleName} {
 			marker := path.Join(dir, base)
-			if _, err := root.Lstat(filepath.FromSlash(marker)); !os.IsNotExist(err) || c.preview[filepath.Join(c.ProjectPath, marker)] != nil {
+			if _, statErr := root.Lstat(filepath.FromSlash(marker)); !os.IsNotExist(statErr) || c.preview[filepath.Join(c.ProjectPath, marker)] != nil {
 				return "", nil, fmt.Errorf("cannot rule out nested repository at %s", marker)
 			}
 		}
@@ -135,10 +146,8 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, e
 	if err != nil {
 		return "", nil, err
 	}
-	var file string
-	var info os.FileInfo
 	for _, entry := range entries {
-		if entry.Name() != "BUILD" && entry.Name() != "BUILD.bazel" {
+		if entry.Name() != buildName && entry.Name() != buildBazelName {
 			continue
 		}
 		if file != "" {
@@ -149,7 +158,7 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, e
 		if err != nil {
 			return "", nil, err
 		}
-		if info.Mode().Perm()&0200 == 0 {
+		if info.Mode().Perm()&0o200 == 0 {
 			return "", nil, fmt.Errorf("refuse read-only BUILD file at %s", file)
 		}
 		if !info.Mode().IsRegular() || info.Size() > ruleDepLimit {
@@ -159,13 +168,22 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (string, os.FileInfo, e
 	if file == "" {
 		return "", nil, fmt.Errorf("no BUILD or BUILD.bazel in %s", dir)
 	}
+	// Replacing the inode would strand earlier in-place edits on any
+	// other links, leaving rollback unable to restore the original bytes.
+	single, err := singleFileLink(filepath.Join(c.ProjectPath, file))
+	if err != nil {
+		return "", nil, fmt.Errorf("check hard links for %s: %w", file, err)
+	}
+	if !single {
+		return "", nil, fmt.Errorf("cannot replace %s with multiple hard links", file)
+	}
 	for _, name := range []string{
-		path.Join(dir, "BUILD"), path.Join(dir, "BUILD.bazel"),
-		".bazelignore", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel",
+		path.Join(dir, buildName), path.Join(dir, buildBazelName),
+		ignoreName, repoName, workspaceName, workspaceBazelName, moduleName,
 	} {
 		change := c.preview[filepath.Join(c.ProjectPath, name)]
-		alternate := (path.Base(name) == "BUILD" || path.Base(name) == "BUILD.bazel") && name != file
-		if change != nil && (alternate || change.Created || change.deleted || name == ".bazelignore" || name == "REPO.bazel") {
+		alternate := (path.Base(name) == buildName || path.Base(name) == buildBazelName) && name != file
+		if change != nil && (alternate || change.Created || change.deleted || name == ignoreName || name == repoName) {
 			return "", nil, fmt.Errorf("cannot plan after a repository layout or policy change to %s", name)
 		}
 	}
@@ -177,7 +195,7 @@ func readRuleDepFile(root *os.Root, name string, info os.FileInfo) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil || !os.SameFile(info, st) {
 		return nil, fmt.Errorf("BUILD file changed while opening %s", name)
@@ -194,7 +212,7 @@ type ruleDepPolicy struct {
 
 func policySnapshot(root *os.Root) (ruleDepPolicy, error) {
 	var p ruleDepPolicy
-	for i, name := range []string{".bazelignore", "REPO.bazel", "MODULE.bazel", "WORKSPACE.bazel", "WORKSPACE"} {
+	for i, name := range []string{ignoreName, repoName, moduleName, workspaceBazelName, workspaceName} {
 		st, err := root.Lstat(name)
 		if os.IsNotExist(err) {
 			continue
@@ -206,7 +224,7 @@ func policySnapshot(root *os.Root) (ruleDepPolicy, error) {
 			return p, fmt.Errorf("expected regular policy file %s", name)
 		}
 		p.markers[i] = true
-		if name != ".bazelignore" && name != "REPO.bazel" {
+		if name != ignoreName && name != repoName {
 			continue
 		}
 		data, err := readRuleDepFile(root, name, st)
@@ -216,7 +234,7 @@ func policySnapshot(root *os.Root) (ruleDepPolicy, error) {
 		if len(data) > ruleDepLimit {
 			return p, fmt.Errorf("policy file %s exceeds 4 MiB", name)
 		}
-		if name == ".bazelignore" {
+		if name == ignoreName {
 			p.ignore = sha256.Sum256(data)
 		} else {
 			p.repo = sha256.Sum256(data)
@@ -233,7 +251,7 @@ func (e *Executor) opRemoveRuleDep(ctx *Context, op *removeRuleDepOp) ([]*FileCh
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	name, info, err := ctx.ruleDepFile(root, op.pkg)
 	if err != nil {
 		return nil, err
@@ -326,7 +344,8 @@ func (e *Executor) opRemoveRuleDep(ctx *Context, op *removeRuleDepOp) ([]*FileCh
 func applyRuleDep(root *os.Root, name string, mode os.FileMode, src []byte, check func() error) error {
 	file := filepath.FromSlash(name)
 	temp := file + ".bazelbump-" + rand.Text()
-	f, err := root.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	const tempMode = 0o600
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, tempMode)
 	if err != nil {
 		return err
 	}
@@ -334,8 +353,8 @@ func applyRuleDep(root *os.Root, name string, mode os.FileMode, src []byte, chec
 	if _, err = f.Write(src); err == nil {
 		err = f.Chmod(mode)
 	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
+	if writeErr := errors.Join(err, f.Close()); writeErr != nil {
+		return writeErr
 	}
 	if err := check(); err != nil {
 		return err

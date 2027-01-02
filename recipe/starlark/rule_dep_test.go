@@ -261,3 +261,68 @@ func TestRemoveRuleDepPreviewRejectsModifiedAlternateBuild(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", r)
 	}
 }
+
+func TestRemoveRuleDepRollbackPreservesNewerSave(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "BUILD")
+	writeRuleFile(t, file, `java_library(name="app",deps=[":old"])`)
+	const newer = `java_library(name="app",deps=[":newer"])`
+	opts := Options{PlanRuleDep: func(r RuleDepRequest) (RuleDepPlan, error) {
+		at := strings.Index(string(r.Source), `":dep"`)
+		if at < 0 {
+			t.Fatal("planner missed earlier operation")
+		}
+		writeRuleFile(t, file, newer)
+		return RuleDepPlan{Path: "BUILD", Delete: &ByteRange{at, at + len(`":dep"`)}}, nil
+	}}
+	result := runRuleDep(t, dir, `replace_text(old=":old",new=":dep",files=["BUILD"]),
+ remove_rule_dep(target="//:app",label=":dep",direct=True)`, opts)
+	if result.Success || result.Error == nil || !strings.Contains(result.Error.Error(), "rollback incomplete") {
+		t.Fatalf("did not report conflict: %+v", result)
+	}
+	checkRuleFile(t, file, newer)
+}
+
+func TestRemoveRuleDepRollbackPreservesHardLinks(t *testing.T) {
+	for _, when := range []string{"existing", "during tracking"} {
+		t.Run(when, func(t *testing.T) {
+			dir := t.TempDir()
+			file, alias := filepath.Join(dir, "BUILD"), filepath.Join(dir, "alias")
+			const original = `java_library(name="app",deps=[":old"])`
+			writeRuleFile(t, file, original)
+			link := func() {
+				if err := os.Link(file, alias); err != nil {
+					t.Skip(err)
+				}
+			}
+			if when == "existing" {
+				link()
+			}
+			tracked := 0
+			opts := Options{
+				Tracker: ruleDepTracker(func(string) error {
+					tracked++
+					if tracked == 2 && when == "during tracking" {
+						link()
+					}
+					return nil
+				}),
+				PlanRuleDep: func(r RuleDepRequest) (RuleDepPlan, error) {
+					at := strings.Index(string(r.Source), `":dep"`)
+					return RuleDepPlan{Path: r.Path, Delete: &ByteRange{at, at + len(`":dep"`)}}, nil
+				},
+			}
+			result := runRuleDep(t, dir, `replace_text(old=":old",new=":dep",files=["BUILD"]),
+ remove_rule_dep(target="//:app",label=":dep",direct=True),
+ copy_file(src="missing",dst="copy")`, opts)
+			if result.Success || result.Error == nil || !strings.Contains(result.Error.Error(), "hard link") {
+				t.Errorf("expected hard link refusal: %+v", result)
+			}
+			checkRuleFile(t, file, original)
+			checkRuleFile(t, alias, original)
+			if single, err := singleFileLink(file); err != nil || single {
+				t.Fatalf("lost hard link during rollback: single=%t, err=%v", single, err)
+			}
+		})
+	}
+}
