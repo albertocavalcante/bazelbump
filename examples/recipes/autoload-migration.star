@@ -27,7 +27,6 @@
 #   - Python:  py_binary, py_library, py_test
 #   - Shell:   sh_binary, sh_test, sh_library
 #   - Proto:   proto_library, cc_proto_library, java_proto_library, py_proto_library
-#   - Android: android_binary, android_library, android_test, aar_import
 #
 # Prerequisites:
 #   - Project must use bzlmod (MODULE.bazel must exist)
@@ -77,14 +76,13 @@ load("@stdlib//rules.star",
 # =============================================================================
 
 # Rule families to migrate. Comment out any families you don't need.
-# Each family will get its own bazel_dep and load statements.
+# Only families detected by the scan get dependencies and load statements.
 FAMILIES_TO_MIGRATE = [
     "cc",       # C/C++: cc_binary, cc_library, cc_test, etc.
     "java",     # Java: java_binary, java_library, java_test, etc.
     "python",   # Python: py_binary, py_library, py_test
     "shell",    # Shell: sh_binary, sh_test, sh_library
     "proto",    # Protobuf: proto_library, cc_proto_library, etc.
-    # "android",  # Android: android_binary, android_library, etc. (uncomment if needed)
 ]
 
 # Override dependency versions if needed (leave empty to use defaults)
@@ -109,12 +107,15 @@ def get_dep_version(dep_name):
         return VERSION_OVERRIDES[dep_name]
     return RULE_DEP_VERSIONS.get(dep_name, "0.0.0")
 
-def build_dependency_operations():
-    """Build operations to add bazel_dep entries for each rule family."""
+def build_dependency_operations(ctx):
+    """Add dependencies in configuration order for families found by the scan."""
+    detected = {match["family"]: True for match in ctx.outputs["detect-native-rules"]}
     ops = []
     seen_deps = {}
 
     for family in FAMILIES_TO_MIGRATE:
+        if family not in detected:
+            continue
         dep_name = RULE_FAMILY_TO_DEP.get(family)
         if dep_name and dep_name not in seen_deps:
             seen_deps[dep_name] = True
@@ -148,7 +149,7 @@ add_module_deps = edit(
     name = "Add bazel_dep entries to MODULE.bazel",
     description = "Add required rules_* dependencies for detected rule families",
     depends_on = ["detect-native-rules"],
-    operations = build_dependency_operations(),
+    operations = build_dependency_operations,
 )
 
 # Step 3: Add load statements
