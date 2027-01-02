@@ -14,7 +14,11 @@ import (
 // A dry run has one file view for its entire lifetime. The latest change
 // supplies the next operation's input, even within the same edit step.
 func (c *Context) readFile(path string) ([]byte, error) {
-	if change := c.preview[filepath.Clean(path)]; change != nil {
+	return readPreviewFile(c.preview[filepath.Clean(path)], path)
+}
+
+func readPreviewFile(change *FileChange, path string) ([]byte, error) {
+	if change != nil {
 		if change.deleted {
 			return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
 		}

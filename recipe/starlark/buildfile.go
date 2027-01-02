@@ -5,7 +5,6 @@ package starlark
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -79,7 +78,19 @@ type ParsedLoad struct {
 
 // ParseBuildFile parses a BUILD file and returns a BuildFile object.
 func ParseBuildFile(path string) (*BuildFile, error) {
-	content, err := os.ReadFile(path)
+	return parseBuildFile(path, nil)
+}
+
+func parseBuildFile(path string, view *callbackView) (*BuildFile, error) {
+	source := path
+	if view != nil {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		source = abs
+	}
+	content, err := readPreviewFile(view.lookup(source), source)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read BUILD file: %w", err)
 	}
@@ -445,7 +456,7 @@ func builtinParseBuildFile(projectPath string) func(thread *starlark.Thread, fn 
 		}
 
 		// Parse the BUILD file
-		bf, err := ParseBuildFile(resolvedPath)
+		bf, err := parseBuildFile(resolvedPath, callbackFiles(thread))
 		if err != nil {
 			return nil, fmt.Errorf("parse_build_file: %w", err)
 		}

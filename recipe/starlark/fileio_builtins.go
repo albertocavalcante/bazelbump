@@ -76,7 +76,7 @@ func (i *Interpreter) builtinReadFile(thread *starlark.Thread, fn *starlark.Buil
 	}
 
 	// Read the file
-	content, err := os.ReadFile(fullPath)
+	content, err := readPreviewFile(callbackFiles(thread).lookup(fullPath), fullPath)
 	if err != nil {
 		if os.IsNotExist(err) && defaultValue != starlark.None {
 			return defaultValue, nil
@@ -105,6 +105,9 @@ func (i *Interpreter) builtinFileExists(thread *starlark.Thread, fn *starlark.Bu
 	}
 
 	// Check if file exists
+	if change := callbackFiles(thread).lookup(fullPath); change != nil {
+		return starlark.Bool(!change.deleted), nil
+	}
 	_, err = os.Stat(fullPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -147,7 +150,7 @@ func (i *Interpreter) builtinListDir(thread *starlark.Thread, fn *starlark.Built
 		return nil, fmt.Errorf("list_dir: %q is not a directory", path)
 	}
 
-	var entries []starlark.Value
+	var entries []string
 
 	if recursive {
 		// Walk recursively
@@ -164,7 +167,7 @@ func (i *Interpreter) builtinListDir(thread *starlark.Thread, fn *starlark.Built
 			if err != nil {
 				return nil
 			}
-			entries = append(entries, starlark.String(relPath))
+			entries = append(entries, relPath)
 			return nil
 		})
 		if err != nil {
@@ -177,11 +180,13 @@ func (i *Interpreter) builtinListDir(thread *starlark.Thread, fn *starlark.Built
 			return nil, fmt.Errorf("list_dir: %v", err)
 		}
 		for _, entry := range dirEntries {
-			entries = append(entries, starlark.String(entry.Name()))
+			entries = append(entries, entry.Name())
 		}
 	}
 
-	return starlark.NewList(entries), nil
+	return callbackEntries(thread, fullPath, entries, func(rel string) bool {
+		return recursive || filepath.Dir(rel) == "."
+	}), nil
 }
 
 // builtinGlob implements the glob(pattern, exclude=[]) builtin.
@@ -220,10 +225,19 @@ func (i *Interpreter) builtinGlob(thread *starlark.Thread, fn *starlark.Builtin,
 	}
 
 	// Collect matching files
-	var matches []starlark.Value
+	var matches []string
+	included := func(rel string) bool {
+		for _, excl := range excludePatterns {
+			if matchGlobPattern(excl, rel) {
+				return false
+			}
+		}
+		return true
+	}
 
 	// Handle ** patterns with filepath.Walk
-	if strings.Contains(pattern, "**") {
+	recursive := strings.Contains(pattern, "**")
+	if recursive {
 		err = filepath.Walk(absProjectPath, func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil {
 				return nil // Skip inaccessible entries
@@ -243,18 +257,8 @@ func (i *Interpreter) builtinGlob(thread *starlark.Thread, fn *starlark.Builtin,
 			}
 
 			// Check if it matches the pattern
-			if matchGlobPattern(pattern, relPath) {
-				// Check exclude patterns
-				excluded := false
-				for _, excl := range excludePatterns {
-					if matchGlobPattern(excl, relPath) {
-						excluded = true
-						break
-					}
-				}
-				if !excluded {
-					matches = append(matches, starlark.String(relPath))
-				}
+			if matchGlobPattern(pattern, relPath) && included(relPath) {
+				matches = append(matches, relPath)
 			}
 			return nil
 		})
@@ -282,21 +286,24 @@ func (i *Interpreter) builtinGlob(thread *starlark.Thread, fn *starlark.Builtin,
 				continue
 			}
 
-			// Check exclude patterns
-			excluded := false
-			for _, excl := range excludePatterns {
-				if matchGlobPattern(excl, relPath) {
-					excluded = true
-					break
-				}
-			}
-			if !excluded {
-				matches = append(matches, starlark.String(relPath))
+			if included(relPath) {
+				matches = append(matches, relPath)
 			}
 		}
 	}
 
-	return starlark.NewList(matches), nil
+	return callbackEntries(thread, absProjectPath, matches, func(rel string) bool {
+		if !recursive {
+			ok, _ := filepath.Match(filepath.Clean(pattern), rel)
+			return ok && included(rel)
+		}
+		for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
+			if strings.HasPrefix(filepath.Base(dir), ".") {
+				return false
+			}
+		}
+		return matchGlobPattern(pattern, rel) && included(rel)
+	}), nil
 }
 
 // matchGlobPattern matches a path against a glob pattern supporting **.
