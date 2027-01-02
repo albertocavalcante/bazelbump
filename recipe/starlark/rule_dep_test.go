@@ -326,3 +326,32 @@ func TestRemoveRuleDepRollbackPreservesHardLinks(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveRuleDepPreviewAlias(t *testing.T) {
+	for _, dst := range []string{"pkg/build", ".BAZELIGNORE", "pkg/module.bazel", "pkg/build.bazel", "linked-policy"} {
+		t.Run(dst, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "pkg"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, "pkg", "BUILD")
+			writeRuleFile(t, file, ":dep")
+			writeRuleFile(t, filepath.Join(dir, "template"), "new")
+			writeRuleFile(t, filepath.Join(dir, ".bazelignore"), "original")
+			if dst == "linked-policy" {
+				if err := os.Link(filepath.Join(dir, ".bazelignore"), filepath.Join(dir, dst)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := Options{DryRun: true, PlanRuleDep: func(r RuleDepRequest) (RuleDepPlan, error) {
+				t.Error("planned despite ambiguous preview alias")
+				return RuleDepPlan{Path: r.Path}, nil
+			}}
+			result := runRuleDep(t, dir, `copy_file(src="template",dst="`+dst+`"), `+removeDirect, opts)
+			if result.Success {
+				t.Fatal("accepted ambiguous staged input")
+			}
+			checkRuleFile(t, file, ":dep")
+		})
+	}
+}

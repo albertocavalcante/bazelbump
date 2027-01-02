@@ -137,7 +137,7 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (file string, info os.F
 		dir = path.Join(dir, part)
 		for _, base := range []string{workspaceName, workspaceBazelName, repoName, moduleName} {
 			marker := path.Join(dir, base)
-			if _, statErr := root.Lstat(filepath.FromSlash(marker)); !os.IsNotExist(statErr) || c.preview[filepath.Join(c.ProjectPath, marker)] != nil {
+			if _, statErr := root.Lstat(filepath.FromSlash(marker)); !os.IsNotExist(statErr) || c.preview[filepath.Join(c.ProjectPath, marker)] != nil || c.hasPreviewAlias(marker) {
 				return "", nil, fmt.Errorf("cannot rule out nested repository at %s", marker)
 			}
 		}
@@ -183,11 +183,37 @@ func (c *Context) ruleDepFile(root *os.Root, pkg string) (file string, info os.F
 	} {
 		change := c.preview[filepath.Join(c.ProjectPath, name)]
 		alternate := (path.Base(name) == buildName || path.Base(name) == buildBazelName) && name != file
-		if change != nil && (alternate || change.Created || change.deleted || name == ignoreName || name == repoName) {
+		if c.hasPreviewAlias(name) || change != nil && (alternate || change.Created || change.deleted || name == ignoreName || name == repoName) {
 			return "", nil, fmt.Errorf("cannot plan after a repository layout or policy change to %s", name)
 		}
 	}
 	return file, info, nil
+}
+
+// A newly staged path may not exist yet, so conservatively reject case
+// variants even on case-sensitive volumes. Existing inputs can also have
+// unrelated spellings through hard links.
+func (c *Context) hasPreviewAlias(name string) bool {
+	if len(c.preview) == 0 {
+		return false
+	}
+	input := filepath.Join(c.ProjectPath, name)
+	info, err := os.Lstat(input)
+	for staged := range c.preview {
+		if staged == input {
+			continue
+		}
+		if strings.EqualFold(staged, input) {
+			return true
+		}
+		if err == nil {
+			alias, statErr := os.Lstat(staged)
+			if statErr == nil && os.SameFile(info, alias) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func readRuleDepFile(root *os.Root, name string, info os.FileInfo) ([]byte, error) {
