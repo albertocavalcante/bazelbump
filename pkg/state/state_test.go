@@ -849,3 +849,57 @@ func TestProjectLock(t *testing.T) {
 	}
 	lock2.Release()
 }
+
+// Existing databases contain both Go time strings (including a monotonic
+// suffix from time.Now) and SQLite's UTC CURRENT_TIMESTAMP format.
+func TestOrphanedRunCutoff(t *testing.T) {
+	mgr, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	m := mgr.(*sqliteManager)
+
+	now := time.Date(2026, 1, 1, 12, 0, 0, 250_000_000, time.UTC)
+	timeout := time.Hour + 250*time.Millisecond
+	cases := []struct {
+		id, start    string
+		status, want RunStatus
+	}{
+		{"old east", "2026-01-01 19:00:00 +0900 JST m=+1.0", RunStatusRunning, RunStatusInterrupted},
+		{"recent west", "2026-01-01 03:30:00 -0800 PST", RunStatusRunning, RunStatusRunning},
+		{"at cutoff", "2026-01-01 11:00:00", RunStatusRunning, RunStatusInterrupted},
+		{"just before", "2026-01-01T10:59:59.999999999Z", RunStatusRunning, RunStatusInterrupted},
+		{"just after", "2026-01-01T11:00:00.000000001+00:00", RunStatusRunning, RunStatusRunning},
+		{"future", "2026-01-01 13:00:00", RunStatusRunning, RunStatusRunning},
+		{"completed", "2025-01-01 00:00:00", RunStatusCompleted, RunStatusCompleted},
+	}
+	for _, tc := range cases {
+		if _, err := m.db.Exec(`INSERT INTO runs (id, recipe_name, project_path, started_at, status)
+			VALUES (?, 'demo', '.', ?, ?)`, tc.id, tc.start, tc.status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := mgr.MarkOrphanedRunsInterrupted(-time.Second); err == nil || n != 0 {
+		t.Fatalf("negative timeout interrupted %d runs: %v", n, err)
+	}
+	affected, err := m.interruptExpiredRuns(now, timeout)
+	if err != nil || affected != 3 {
+		t.Fatalf("interrupted %d runs, want 3: %v", affected, err)
+	}
+	for _, tc := range cases {
+		run, err := mgr.GetRun(tc.id)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.id, err)
+		}
+		if run.Status != tc.want {
+			t.Errorf("%s: status %s, want %s", tc.id, run.Status, tc.want)
+		}
+		if tc.want == RunStatusInterrupted && (run.CompletedAt == nil || !run.CompletedAt.Equal(now)) {
+			t.Errorf("%s: completed at %v, want %v", tc.id, run.CompletedAt, now)
+		}
+	}
+	if n, err := m.interruptExpiredRuns(now, timeout); err != nil || n != 0 {
+		t.Errorf("repeat interrupted %d runs, want 0: %v", n, err)
+	}
+}

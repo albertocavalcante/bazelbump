@@ -150,26 +150,74 @@ func (m *sqliteManager) ValidateOnStartup() error {
 	return nil
 }
 
-// MarkOrphanedRunsInterrupted marks runs stuck in "running" status as "interrupted".
-// This handles cases where the process crashed without graceful shutdown.
+// MarkOrphanedRunsInterrupted marks a running recipe as interrupted once
+// its age reaches timeout. A zero timeout takes effect immediately.
 func (m *sqliteManager) MarkOrphanedRunsInterrupted(timeout time.Duration) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	result, err := m.db.Exec(`
-		UPDATE runs
-		SET status = ?,
-			error_message = 'Process terminated unexpectedly',
-			completed_at = CURRENT_TIMESTAMP
-		WHERE status = ?
-		AND started_at < datetime('now', ?)
-	`, RunStatusInterrupted, RunStatusRunning, fmt.Sprintf("-%d seconds", int(timeout.Seconds())))
+	return m.interruptExpiredRuns(time.Now(), timeout)
+}
+
+func (m *sqliteManager) interruptExpiredRuns(now time.Time, timeout time.Duration) (int64, error) {
+	if timeout < 0 {
+		return 0, fmt.Errorf("orphan timeout cannot be negative")
+	}
+	// Keep selection and updates in one SQLite snapshot. A concurrent
+	// status change must not be overwritten by a stale decision.
+	tx, err := m.db.Begin()
 	if err != nil {
-		return 0, fmt.Errorf("failed to mark orphaned runs: %w", err)
+		return 0, fmt.Errorf("begin orphan cleanup: %w", err)
+	}
+	defer tx.Rollback()
+
+	expired, err := expiredRunIDs(tx, now.Add(-timeout))
+	if err != nil {
+		return 0, fmt.Errorf("find expired runs: %w", err)
 	}
 
-	affected, _ := result.RowsAffected()
+	var affected int64
+	for _, id := range expired {
+		result, err := tx.Exec(`
+			UPDATE runs
+			SET status = ?, error_message = 'Process terminated unexpectedly', completed_at = ?
+			WHERE id = ? AND status = ?
+		`, RunStatusInterrupted, now, id, RunStatusRunning)
+		if err != nil {
+			return 0, fmt.Errorf("interrupt orphaned run: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("count interrupted runs: %w", err)
+		}
+		affected += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit orphan cleanup: %w", err)
+	}
 	return affected, nil
+}
+
+// The driver decodes both SQLite UTC timestamps and Go time strings with
+// offsets and fractional seconds. Their text order can differ from time order.
+func expiredRunIDs(tx *sql.Tx, cutoff time.Time) ([]string, error) {
+	rows, err := tx.Query("SELECT id, started_at FROM runs WHERE status = ?", RunStatusRunning)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var expired []string
+	for rows.Next() {
+		var id string
+		var started sql.NullTime
+		if err := rows.Scan(&id, &started); err != nil {
+			return nil, err
+		}
+		if started.Valid && !started.Time.After(cutoff) {
+			expired = append(expired, id)
+		}
+	}
+	return expired, rows.Err()
 }
 
 // =============================================================================
