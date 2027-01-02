@@ -505,12 +505,26 @@ type Context struct {
 	Tracker FileTracker
 }
 
-// TrackFile calls the tracker if available. Should be called before modifying a file.
+// TrackFile checks that rollback can address this destination before a
+// write. A tracker may run arbitrary code, so check again after it returns.
 func (c *Context) TrackFile(path string) error {
-	if c.Tracker != nil && !c.DryRun {
-		return c.Tracker.TrackFile(path)
+	if c.DryRun {
+		return nil
 	}
-	return nil
+	check := func() error {
+		dir, _, err := editDestination(c.ProjectPath, path)
+		if err != nil {
+			return err
+		}
+		return dir.Close()
+	}
+	if err := check(); err != nil || c.Tracker == nil {
+		return err
+	}
+	if err := c.Tracker.TrackFile(path); err != nil {
+		return err
+	}
+	return check()
 }
 
 // FileChange records a modification to a file.
