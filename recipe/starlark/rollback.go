@@ -15,6 +15,11 @@ import (
 	"strings"
 )
 
+type rollbackConflicts struct {
+	paths map[string]bool
+	files []os.FileInfo
+}
+
 // An earlier edit on a conflicted path might coincidentally match the new
 // contents. Block the path and its aliases (case variants and hard links)
 // but still undo independent edits.
@@ -22,18 +27,17 @@ func (c *Context) stepFailure(mode FailureMode, cause error) error {
 	if mode != FailureModeRollback || c.DryRun {
 		return cause
 	}
-	blocked := make(map[string]bool)
-	var conflicts []os.FileInfo
+	blocked := rollbackConflicts{paths: make(map[string]bool)}
 	var failures []error
 	for _, change := range slices.Backward(c.Changes) {
 		path := filepath.Clean(change.Path)
-		if change.command || blocked[path] {
+		if change.command || blocked.paths[path] {
 			continue
 		}
-		if info, err := rollbackFile(c.ProjectPath, path, change, conflicts); err != nil {
-			blocked[path] = true
+		if info, err := rollbackFile(c.ProjectPath, path, change, blocked); err != nil {
+			blocked.paths[path] = true
 			if info != nil {
-				conflicts = append(conflicts, info)
+				blocked.files = append(blocked.files, info)
 			}
 			failures = append(failures, fmt.Errorf("%s: %w", path, err))
 		}
@@ -93,7 +97,7 @@ func editDestination(project, path string) (*os.Root, os.FileInfo, error) {
 	}
 }
 
-func rollbackFile(project, path string, change *FileChange, conflicts []os.FileInfo) (os.FileInfo, error) {
+func rollbackFile(project, path string, change *FileChange, blocked rollbackConflicts) (os.FileInfo, error) {
 	dir, info, err := editDestination(project, path)
 	if err != nil {
 		return nil, err
@@ -104,9 +108,16 @@ func rollbackFile(project, path string, change *FileChange, conflicts []os.FileI
 		if !change.deleted {
 			return nil, errors.New("edited file is missing")
 		}
+		// Once a file is missing, there is no identity left to compare.
+		// Another spelling may refer to the same missing directory entry.
+		for other := range blocked.paths {
+			if strings.EqualFold(path, other) {
+				return nil, fmt.Errorf("possible alias of conflicted path %s", other)
+			}
+		}
 		return nil, restoreDeleted(dir, name, change)
 	}
-	if slices.ContainsFunc(conflicts, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+	if slices.ContainsFunc(blocked.files, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
 		return nil, nil
 	}
 	if change.deleted {

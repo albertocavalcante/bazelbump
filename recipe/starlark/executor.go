@@ -1581,6 +1581,15 @@ func (e *Executor) opDeleteFile(ctx *Context, op *DeleteFileOp) ([]*FileChange, 
 			if err := ctx.TrackFile(file); err != nil {
 				return changes, fmt.Errorf("failed to track file %s: %w", file, err)
 			}
+			// Restoring a deletion creates a new inode. An earlier in-place
+			// edit would survive through any remaining links to the old one.
+			single, err := singleFileLink(file)
+			if err != nil {
+				return changes, fmt.Errorf("check hard links for %s: %w", file, err)
+			}
+			if !single {
+				return changes, fmt.Errorf("cannot undo deletion of %s with multiple hard links", file)
+			}
 			if err := os.Remove(file); err != nil {
 				return changes, err
 			}

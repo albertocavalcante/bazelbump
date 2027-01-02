@@ -173,6 +173,7 @@ func TestRollbackConflicts(t *testing.T) {
 		{name: "deleted then recreated empty", action: "recreate", deleteFile: true},
 		{name: "newer bytes match an earlier edit", action: "write", repeat: true},
 		{name: "case alias matches earlier edit", action: "write", repeat: true, alias: "pkg/DST"},
+		{name: "missing case alias after delete and create", action: "remove", deleteFile: true, alias: "pkg/DST"},
 		{name: "hard link matches earlier edit", action: "write", repeat: true, alias: "pkg/other"},
 		{name: "replaced by symlink", action: "symlink"},
 		{name: "parent replaced by symlink", action: "parent"},
@@ -218,7 +219,8 @@ func TestRollbackConflicts(t *testing.T) {
 				}
 				if tc.deleteFile {
 					ops = append(ops, &DeleteFileOp{baseOperation: baseOperation{Type: "delete_file"}, Path: dst})
-				} else {
+				}
+				if !tc.deleteFile || tc.alias != "" {
 					ops = append(ops, rollbackCopy("source", target))
 				}
 				edit := &EditStep{Operations: append(ops, rollbackCopy("source", "fail"))}
@@ -330,6 +332,36 @@ func TestRollbackPreservesHardLinks(t *testing.T) {
 	}
 }
 
+func TestRollbackRefusesToDeleteHardLinkAfterWrite(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "dst")
+	alias := filepath.Join(dir, "alias")
+	if err := os.WriteFile(dst, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(dst, alias); err != nil {
+		t.Fatal(err)
+	}
+	result := rollbackCopyAndFail(t, dir, "dst", &DeleteFileOp{baseOperation: baseOperation{Type: "delete_file"}, Path: "dst"})
+	if result.StepsRun != 1 || len(result.Changes) != 1 || !strings.Contains(result.Error.Error(), "hard link") {
+		t.Errorf("expected refusal before unlinking, got %v", result.Error)
+	}
+	before, err := os.Stat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dst, alias} {
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != "old" {
+			t.Errorf("%s contains %q, %v", path, got, err)
+		}
+		after, err := os.Stat(path)
+		if err != nil || !os.SameFile(before, after) {
+			t.Errorf("%s lost original link: %v", path, err)
+		}
+	}
+}
+
 func TestRollbackRefusesUnsafeDestinationBeforeWrite(t *testing.T) {
 	for _, kind := range []string{"root", "parent", "leaf", "outside"} {
 		t.Run(kind, func(t *testing.T) {
@@ -374,12 +406,12 @@ func TestRollbackRefusesUnsafeDestinationBeforeWrite(t *testing.T) {
 	}
 }
 
-func rollbackCopyAndFail(t *testing.T, dir, dst string) *Result {
+func rollbackCopyAndFail(t *testing.T, dir, dst string, more ...Operation) *Result {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, "source"), []byte("replacement"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	edit := &EditStep{Operations: []Operation{rollbackCopy("source", dst)}}
+	edit := &EditStep{Operations: append([]Operation{rollbackCopy("source", dst)}, more...)}
 	edit.ID, edit.Name = "edit", "Edit"
 	verify := &VerifyStep{Command: "false"}
 	verify.ID, verify.Name = "verify", "Verify"
