@@ -19,7 +19,7 @@ func TestScanFileFindsCallsInCodeOnly(t *testing.T) {
 	patterns := []*regexp.Regexp{
 		regexp.MustCompile(`cc_library\s*\(`), regexp.MustCompile(`cc_test\s*\(`), regexp.MustCompile(`TODO`),
 	}
-	matches, err := NewExecutor(filepath.Dir(path), Options{}).scanFile(path, patterns)
+	matches, err := (&Context{}).scanFile(path, patterns)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestScanFileSkipsLoadedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pattern := range []string{`\bcc_library\b`, `cc_library\s*\(\s*`, `cc_library`} {
-		matches, err := NewExecutor(filepath.Dir(path), Options{}).scanFile(path, []*regexp.Regexp{regexp.MustCompile(pattern)})
+		matches, err := (&Context{}).scanFile(path, []*regexp.Regexp{regexp.MustCompile(pattern)})
 		if err != nil || len(matches) != 0 {
 			t.Errorf("%s: matches = %+v, err = %v", pattern, matches, err)
 		}
@@ -52,7 +52,7 @@ func TestScanFileFindsDefinedNames(t *testing.T) {
 	if err := os.WriteFile(path, []byte("RULES_VERSION = \"1\"\nx = RULES_VERSION\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	matches, err := NewExecutor(filepath.Dir(path), Options{}).scanFile(path, []*regexp.Regexp{regexp.MustCompile(`RULES_VERSION`)})
+	matches, err := (&Context{}).scanFile(path, []*regexp.Regexp{regexp.MustCompile(`RULES_VERSION`)})
 	if err != nil || len(matches) != 2 {
 		t.Errorf("matches = %+v, err = %v, want 2", matches, err)
 	}
