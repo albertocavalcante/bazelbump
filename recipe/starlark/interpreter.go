@@ -6,6 +6,7 @@ package starlark
 import (
 	"embed"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,8 @@ var stdlibFS embed.FS
 // Interpreter executes Starlark recipe files and produces Recipe objects.
 // It implements the interpretation phase of the three-phase execution model.
 type Interpreter struct {
+	output io.Writer
+
 	// thread is the Starlark execution thread.
 	thread *starlark.Thread
 
@@ -71,6 +74,16 @@ type loadCacheEntry struct {
 
 // InterpreterOption configures an Interpreter.
 type InterpreterOption func(*Interpreter)
+
+// WithOutput redirects interpreter messages normally printed to stdout,
+// including print during loading. Callback threads still print to stderr.
+func WithOutput(w io.Writer) InterpreterOption {
+	return func(i *Interpreter) {
+		if w != nil {
+			i.output = w
+		}
+	}
+}
 
 // WithSearchPaths sets the search paths for // prefix loads.
 func WithSearchPaths(paths ...string) InterpreterOption {
@@ -140,6 +153,7 @@ func WithCapabilities(projectPath string, config *CapabilityConfig) []Interprete
 // NewInterpreter creates a new Starlark interpreter with the recipe DSL builtins.
 func NewInterpreter(opts ...InterpreterOption) *Interpreter {
 	interp := &Interpreter{
+		output:    os.Stdout,
 		loadCache: make(map[string]*loadCacheEntry),
 	}
 
@@ -153,7 +167,7 @@ func NewInterpreter(opts ...InterpreterOption) *Interpreter {
 		Name: "bazelbump-recipe",
 		Load: interp.load,
 		Print: func(_ *starlark.Thread, msg string) {
-			fmt.Println(msg)
+			_, _ = fmt.Fprintln(interp.output, msg)
 		},
 	}
 
@@ -171,6 +185,7 @@ func NewInterpreter(opts ...InterpreterOption) *Interpreter {
 func (i *Interpreter) makeBuiltins() starlark.StringDict {
 	// Reset deprecation warnings for this new recipe execution
 	resetDeprecationWarnings()
+	deprecatedBuiltin := i.deprecatedBuiltin
 
 	builtins := starlark.StringDict{
 		// Core recipe function
@@ -1224,7 +1239,7 @@ func (i *Interpreter) builtinWarn(thread *starlark.Thread, fn *starlark.Builtin,
 		return nil, err
 	}
 	// Print warning but continue
-	fmt.Printf("warning: %s\n", msg)
+	_, _ = fmt.Fprintf(i.output, "warning: %s\n", msg)
 	return starlark.None, nil
 }
 

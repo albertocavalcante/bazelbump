@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/albertocavalcante/bazelbump/pkg/state"
 	"github.com/albertocavalcante/bazelbump/pkg/track"
 )
 
@@ -270,7 +271,10 @@ func TestDryRunLeavesNoRecipeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for mode, want := range map[string]string{"terminal": "Starting run", "json": `"event":"file_changed"`} {
-		out := recipeOutput(t, []string{"--dry-run", "--path", dir, "--progress=" + mode, "touch"})
+		out, _, err := recipeOutput(t, []string{"--dry-run", "--path", dir, "--progress=" + mode, "touch"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %s progress in %s", mode, out)
 		}
@@ -289,24 +293,134 @@ func TestDryRunLeavesNoRecipeState(t *testing.T) {
 	}
 }
 
-func recipeOutput(t *testing.T, args []string) string {
+func recipeOutput(t *testing.T, args []string) (stdout, stderr string, runErr error) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dst, err := os.CreateTemp(t.TempDir(), "output")
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := os.Stdout
-	os.Stdout = dst
-	defer func() { os.Stdout = prev }()
-	if err := runRecipeRun(args); err != nil {
+	log, err := os.CreateTemp(t.TempDir(), "diagnostics")
+	if err != nil {
+		_ = dst.Close()
 		t.Fatal(err)
 	}
-	if err := dst.Close(); err != nil {
+	prevOut, prevErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = dst, log
+	defer func() { os.Stdout, os.Stderr = prevOut, prevErr }()
+	runErr = runRecipeRun(args)
+	if err := errors.Join(dst.Close(), log.Close()); err != nil {
 		t.Fatal(err)
 	}
 	out, err := os.ReadFile(dst.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(out)
+	diagnostics, err := os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out), string(diagnostics), runErr
+}
+
+func TestStarlarkRecipeJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		flags    []string
+		progress string
+		fail     bool
+	}{
+		{name: "apply"},
+		{name: "preview", flags: []string{"--dry-run"}},
+		{name: "terminal", flags: []string{"--progress=terminal", "--verbose"}, progress: "Starting run"},
+		{name: "events", flags: []string{"--progress=json"}, progress: `"event":"run_start"`},
+		{name: "preview events", flags: []string{"--progress=json", "--dry-run"}, progress: `"event":"run_start"`},
+		{name: "failure", flags: []string{"--progress=none"}, fail: true},
+		{name: "preview failure", flags: []string{"--dry-run"}, fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, ".bazelbump/recipes/touch.star", starRecipe)
+			if !tc.fail {
+				write(t, dir, "BUILD.bazel", "cc_library(name=\"a\")\n")
+			}
+			args := append([]string{"--json", "--path", dir}, tc.flags...)
+			out, diagnostics, runErr := recipeOutput(t, append(args, "touch"))
+			if (runErr != nil) != tc.fail {
+				t.Errorf("recipe error = %v, expected failure = %t", runErr, tc.fail)
+			}
+			var result diffJSONOutput
+			if err := json.Unmarshal([]byte(out), &result); err != nil {
+				t.Fatalf("expected one JSON object: %v\n%s", err, out)
+			}
+			if result.Recipe != "touch" || result.Success == tc.fail || (result.Error != "") != tc.fail {
+				t.Errorf("unexpected result: %+v", result)
+			}
+			if tc.progress != "" && !strings.Contains(diagnostics, tc.progress) {
+				t.Errorf("missing %q on stderr: %s", tc.progress, diagnostics)
+			}
+			if tc.progress == "" && (strings.Contains(diagnostics, `"event":`) || strings.Contains(diagnostics, "Starting run")) {
+				t.Errorf("unexpected progress: %s", diagnostics)
+			}
+		})
+	}
+}
+
+func TestStarlarkJSONDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, ".bazelbump/recipes/log.star", `print("from script")
+warn("script warning")
+present = file_exists("BUILD")
+recipe(name="log",version="1",steps=[
+    verify(id="check", command="echo check"),
+    edit(id="edit", operations=[run_command(command="echo text", echo=True)]),
+])
+`)
+	out, diagnostics, runErr := recipeOutput(t, []string{"--json", "--dry-run", "--verbose", "--path", dir, "log"})
+	if runErr != nil || !json.Valid([]byte(out)) {
+		t.Fatalf("run: %v, stdout: %s", runErr, out)
+	}
+	for _, msg := range []string{"from script", "script warning", "file_exists is deprecated", "[verify]", "echo text"} {
+		if !strings.Contains(diagnostics, msg) {
+			t.Errorf("stderr missing %q: %s", msg, diagnostics)
+		}
+	}
+	t.Run("stream command output", func(t *testing.T) {
+		if _, err := exec.LookPath("sh"); err != nil {
+			t.Skip("applying commands requires sh")
+		}
+		out, diagnostics, runErr := recipeOutput(t, []string{"--json", "--verbose", "--path", dir, "log"})
+		if runErr != nil || !json.Valid([]byte(out)) || !strings.Contains(diagnostics, "\ntext\n") {
+			t.Fatalf("apply: %v, stdout: %s, stderr: %s", runErr, out, diagnostics)
+		}
+	})
+}
+
+func TestStarlarkJSONResume(t *testing.T) {
+	if !state.Available() {
+		t.Skip("resume requires state")
+	}
+	dir := t.TempDir()
+	write(t, dir, ".bazelbump/recipes/touch.star", starRecipe)
+	write(t, dir, "BUILD.bazel", "cc_library(name=\"a\")\n")
+	mgr, err := state.New(state.StateDBPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mgr.Close() }()
+	run, err := mgr.CreateRun("touch", state.RunOptions{ProjectPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CreateCheckpoint(run.ID, state.CheckpointOptions{StepID: "e"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.UpdateRunStatus(run.ID, state.RunStatusInterrupted); err != nil {
+		t.Fatal(err)
+	}
+	out, diagnostics, runErr := recipeOutput(t, []string{"--json", "--verbose", "--resume", "--path", dir, "touch"})
+	if runErr != nil || !json.Valid([]byte(out)) || !strings.Contains(diagnostics, "Resuming run: "+run.ID) {
+		t.Fatalf("resume: %v, stdout: %s, stderr: %s", runErr, out, diagnostics)
+	}
 }

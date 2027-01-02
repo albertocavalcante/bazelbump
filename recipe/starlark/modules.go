@@ -35,7 +35,7 @@ var globalDeprecationTracker = &deprecationTracker{
 }
 
 // warnOnce logs a deprecation warning once per function name.
-func warnOnce(oldName, newName string) {
+func (i *Interpreter) warnOnce(oldName, newName string) {
 	globalDeprecationTracker.mu.Lock()
 	defer globalDeprecationTracker.mu.Unlock()
 
@@ -45,7 +45,7 @@ func warnOnce(oldName, newName string) {
 	}
 	globalDeprecationTracker.warned[key] = true
 
-	fmt.Printf("warning: %s is deprecated, use %s instead\n", oldName, newName)
+	_, _ = fmt.Fprintf(i.output, "warning: %s is deprecated, use %s instead\n", oldName, newName)
 }
 
 // resetDeprecationWarnings clears the deprecation warning tracker.
@@ -58,18 +58,15 @@ func resetDeprecationWarnings() {
 
 // deprecatedBuiltin wraps a builtin function with a deprecation warning.
 // The warning is shown once per recipe execution when the old name is used.
-func deprecatedBuiltin(oldName, newName string, fn func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error)) *starlark.Builtin {
+func (i *Interpreter) deprecatedBuiltin(oldName, newName string, fn func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error)) *starlark.Builtin {
 	return starlark.NewBuiltin(oldName, func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		warnOnce(oldName, newName)
+		i.warnOnce(oldName, newName)
 		return fn(thread, b, args, kwargs)
 	})
 }
 
 // deprecatedBuiltinMethod is like deprecatedBuiltin but explicitly named for interpreter
-// method receivers. The interpreter is passed for future extensibility (e.g., logging context).
-func deprecatedBuiltinMethod(oldName, newName string, _ *Interpreter, fn func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error)) *starlark.Builtin {
-	return starlark.NewBuiltin(oldName, func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-		warnOnce(oldName, newName)
-		return fn(thread, b, args, kwargs)
-	})
+// method receivers. The interpreter is passed to route warnings.
+func deprecatedBuiltinMethod(oldName, newName string, i *Interpreter, fn func(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error)) *starlark.Builtin {
+	return i.deprecatedBuiltin(oldName, newName, fn)
 }
