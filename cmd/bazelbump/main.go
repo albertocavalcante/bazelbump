@@ -1492,7 +1492,7 @@ recipe's steps. Always run with --dry-run first to preview changes.
   bazelbump recipe run [flags] ./path/to/recipe.star
 
 %s
-  --dry-run              Show what would change without applying (recommended first)
+  --dry-run              Preview from the start without writing checkpoints (incompatible with resume)
   --path                 Path to project directory (default: current directory)
   --step                 Run only a specific step (by ID)
   --verbose              Show verbose output
@@ -1597,6 +1597,9 @@ recipe's steps. Always run with --dry-run first to preview changes.
 		return fmt.Errorf("recipe name required")
 	}
 
+	if *dryRun && (*resume || *resumeRun != "") {
+		return fmt.Errorf("--dry-run cannot be combined with --resume or --resume-run")
+	}
 	name := positional[0]
 
 	// Build state options for Starlark recipes
@@ -2177,8 +2180,8 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 	// Build executor options for state management
 	var execOpts []recipestar.ExecutorOption
 
-	// Initialize state manager if available and not dry run
-	if state.Available() && stateOpts != nil {
+	// Preview must not open the state database, even when it already exists.
+	if !dryRun && state.Available() && stateOpts != nil {
 		// Initialize state manager
 		dbPath := state.StateDBPath(projectPath)
 		mgr, err := state.New(dbPath)
@@ -2192,7 +2195,7 @@ func runStarlarkRecipeWithState(path, projectPath string, dryRun bool, stepID st
 			execOpts = append(execOpts, recipestar.WithStateManager(mgr))
 
 			// Configure checkpointing
-			if !stateOpts.noCheckpoint && !dryRun {
+			if !stateOpts.noCheckpoint {
 				cpConfig := recipestar.DefaultCheckpointConfig()
 				cpConfig.AutoInterval = stateOpts.checkpointInterval
 				if stateOpts.checkpointInterval <= 0 {
