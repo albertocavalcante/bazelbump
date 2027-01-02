@@ -137,3 +137,51 @@ recipe(name="sandbox", version="1", steps=[
 		t.Fatalf("callback did not enforce the project path: %+v", r)
 	}
 }
+
+func TestCallbackPreviewCaseAlias(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{"BUILD": `cc_library(name = "old")`, "new": `cc_library(name = "new")`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "build")); os.IsNotExist(err) {
+		t.Skip("requires a case-insensitive filesystem")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	interp := NewInterpreter(WithProjectPath(dir))
+	rec, err := interp.LoadString("alias.star", `
+def inspect(ctx):
+    if fs.read("BUILD") != fs.read("new") or fs.parse_build("BUILD").rules()[0].name != "new":
+        fail("stale BUILD")
+    if fs.read("BuIlD") != fs.read("BUILD"):
+        fail("stale alias")
+    if fs.list_dir(".") != ["BUILD", "new"] or fs.glob("*") != ["BUILD", "new"]:
+        fail("duplicate BUILD")
+    return [delete_file(path="build")]
+
+def check_deleted(ctx):
+    if fs.exists("BUILD") or fs.exists("build") or fs.glob("*") != ["new"] or fs.list_dir(".") != ["new"]:
+        fail("deleted alias")
+    return []
+
+recipe(name="alias", version="1", steps=[
+    edit(id="copy", operations=[copy_file(src="new", dst="build")]),
+    edit(id="inspect", depends_on=["copy"], operations=inspect),
+    edit(id="deleted", depends_on=["inspect"], operations=check_deleted),
+])
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		r, err := NewExecutorWithInterpreter(dir, Options{}, interp).Execute(rec, Options{DryRun: dry})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.Success {
+			t.Fatalf("dry=%t: %v", dry, r.Error)
+		}
+	}
+}

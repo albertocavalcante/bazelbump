@@ -81,16 +81,16 @@ func ParseBuildFile(path string) (*BuildFile, error) {
 	return parseBuildFile(path, nil)
 }
 
-func parseBuildFile(path string, files map[string]*FileChange) (*BuildFile, error) {
+func parseBuildFile(path string, view *callbackView) (*BuildFile, error) {
 	source := path
-	if len(files) > 0 {
+	if view != nil {
 		abs, err := filepath.Abs(path)
 		if err != nil {
 			return nil, err
 		}
 		source = abs
 	}
-	content, err := readPreviewFile(files, source)
+	content, err := readPreviewFile(view.lookup(source), source)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read BUILD file: %w", err)
 	}

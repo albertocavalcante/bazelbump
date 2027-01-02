@@ -76,7 +76,7 @@ func (i *Interpreter) builtinReadFile(thread *starlark.Thread, fn *starlark.Buil
 	}
 
 	// Read the file
-	content, err := readPreviewFile(callbackFiles(thread), fullPath)
+	content, err := readPreviewFile(callbackFiles(thread).lookup(fullPath), fullPath)
 	if err != nil {
 		if os.IsNotExist(err) && defaultValue != starlark.None {
 			return defaultValue, nil
@@ -105,7 +105,7 @@ func (i *Interpreter) builtinFileExists(thread *starlark.Thread, fn *starlark.Bu
 	}
 
 	// Check if file exists
-	if change := callbackFiles(thread)[fullPath]; change != nil {
+	if change := callbackFiles(thread).lookup(fullPath); change != nil {
 		return starlark.Bool(!change.deleted), nil
 	}
 	_, err = os.Stat(fullPath)
